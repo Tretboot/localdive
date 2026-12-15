@@ -4,13 +4,13 @@ localdive runs a local [Model Context Protocol](https://modelcontextprotocol.io/
 
 ## Start the server
 
-Until the first PyPI release:
+Start the server without a separate installation:
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-After that release, use `uvx localdive mcp`. If localdive is already installed, run:
+If localdive is already installed, run:
 
 ```sh
 localdive mcp
@@ -52,7 +52,7 @@ Claude Desktop, Cursor, LM Studio and similar clients use this JSON shape:
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -66,7 +66,7 @@ OpenCode takes one command array:
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }

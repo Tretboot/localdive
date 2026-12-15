@@ -70,16 +70,22 @@ scoop install localdive
 ### 任何装有 uv 的操作系统
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### 任何装有 pipx 的操作系统
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-PyPI 和 npm 软件包即将推出。
+### 任何装有 npm 的操作系统
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 查看推荐配置并批准模型下载：
 
@@ -222,13 +228,13 @@ localdive models pull balanced
 
 ## 在智能体中使用
 
-首个 PyPI 版本发布前，请用以下命令启动 MCP：
+无需单独安装即可用以下命令启动 MCP：
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-发布后可使用简写 `uvx localdive mcp`。现有安装可以直接运行 `localdive mcp`。
+现有安装可以直接运行 `localdive mcp`。
 
 ### Hermes Agent
 
@@ -238,7 +244,7 @@ uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive
 mcp_servers:
   localdive:
     command: "uvx"
-    args: ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+    args: ["localdive", "mcp"]
 ```
 
 原生插件可从本仓库的克隆中安装：
@@ -259,7 +265,7 @@ hermes plugins enable localdive
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -275,7 +281,7 @@ hermes plugins enable localdive
     "localdive": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -288,7 +294,7 @@ hermes plugins enable localdive
 ```toml
 [mcp_servers.localdive]
 command = "uvx"
-args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+args = ["localdive", "mcp"]
 ```
 
 ### OpenCode
@@ -301,7 +307,7 @@ args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }

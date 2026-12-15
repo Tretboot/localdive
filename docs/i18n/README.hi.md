@@ -70,16 +70,22 @@ scoop install localdive
 ### uv वाला कोई भी ऑपरेटिंग सिस्टम
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### pipx वाला कोई भी ऑपरेटिंग सिस्टम
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-PyPI और npm पैकेज जल्द उपलब्ध होंगे।
+### npm वाला कोई भी ऑपरेटिंग सिस्टम
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 सुझाई गई प्रोफ़ाइल देखें और मॉडल डाउनलोड की अनुमति दें:
 
@@ -222,13 +228,13 @@ localdive models pull balanced
 
 ## अपने एजेंट से इस्तेमाल करें
 
-पहले PyPI रिलीज़ तक MCP इस कमांड से शुरू करें:
+बिना अलग इंस्टॉलेशन के MCP को इस कमांड से शुरू करें:
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-रिलीज़ के बाद छोटा रूप `uvx localdive mcp` होगा। मौजूदा इंस्टॉलेशन सीधे `localdive mcp` चला सकता है।
+मौजूदा इंस्टॉलेशन सीधे `localdive mcp` चला सकता है।
 
 ### Hermes Agent
 
@@ -238,7 +244,7 @@ uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive
 mcp_servers:
   localdive:
     command: "uvx"
-    args: ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+    args: ["localdive", "mcp"]
 ```
 
 नेटिव प्लगइन इस रिपॉज़िटरी के क्लोन से उपलब्ध है:
@@ -259,7 +265,7 @@ hermes plugins enable localdive
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -275,7 +281,7 @@ hermes plugins enable localdive
     "localdive": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -288,7 +294,7 @@ hermes plugins enable localdive
 ```toml
 [mcp_servers.localdive]
 command = "uvx"
-args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+args = ["localdive", "mcp"]
 ```
 
 ### OpenCode
@@ -301,7 +307,7 @@ args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }

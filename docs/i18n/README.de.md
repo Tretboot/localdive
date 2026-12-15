@@ -68,16 +68,22 @@ scoop install localdive
 ### Jedes Betriebssystem mit uv
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### Jedes Betriebssystem mit pipx
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-PyPI- und npm-Pakete folgen.
+### Jedes Betriebssystem mit npm
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 Prüfen Sie das empfohlene Profil und bestätigen Sie die Modelldownloads:
 
@@ -220,13 +226,13 @@ Sie können Sprach- und Augenmodell auch mit jedem OpenAI-kompatiblen Server ver
 
 ## Nutzung durch Ihren Agenten
 
-Starten Sie MCP bis zur ersten PyPI-Veröffentlichung mit diesem Befehl:
+Starten Sie MCP ohne separate Installation mit diesem Befehl:
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-Danach lautet die kürzere Form `uvx localdive mcp`. Eine vorhandene Installation kann direkt `localdive mcp` ausführen.
+Eine vorhandene Installation kann direkt `localdive mcp` ausführen.
 
 ### Hermes Agent
 
@@ -236,7 +242,7 @@ Fügen Sie diesen Eintrag in `~/.hermes/config.yaml` ein:
 mcp_servers:
   localdive:
     command: "uvx"
-    args: ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+    args: ["localdive", "mcp"]
 ```
 
 Das native Plugin ist aus einem Klon dieses Repositorys verfügbar:
@@ -257,7 +263,7 @@ Fügen Sie den Eintrag in `claude_desktop_config.json` ein und starten Sie Claud
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -273,7 +279,7 @@ Fügen Sie den Eintrag für ein Projekt in `.cursor/mcp.json` oder für alle Pro
     "localdive": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -286,7 +292,7 @@ Fügen Sie den Eintrag in `~/.codex/config.toml` ein:
 ```toml
 [mcp_servers.localdive]
 command = "uvx"
-args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+args = ["localdive", "mcp"]
 ```
 
 ### OpenCode
@@ -299,7 +305,7 @@ Fügen Sie den Eintrag in `opencode.jsonc` ein:
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }

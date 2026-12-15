@@ -70,16 +70,22 @@ scoop install localdive
 ### Cualquier sistema operativo con uv
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### Cualquier sistema operativo con pipx
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-Los paquetes de PyPI y npm estarán disponibles próximamente.
+### Cualquier sistema operativo con npm
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 Revisa el perfil recomendado y aprueba las descargas de modelos:
 
@@ -222,13 +228,13 @@ También puedes conectar el modelo principal y el visual a cualquier servidor co
 
 ## Úsalo desde tu agente
 
-Hasta la primera publicación en PyPI, inicia MCP con este comando:
+Inicia MCP sin una instalación independiente con este comando:
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-Después, `uvx localdive mcp` será la forma corta. Una instalación existente puede ejecutar `localdive mcp` directamente.
+Una instalación existente puede ejecutar `localdive mcp` directamente.
 
 ### Hermes Agent
 
@@ -238,7 +244,7 @@ Añade esta entrada a `~/.hermes/config.yaml`:
 mcp_servers:
   localdive:
     command: "uvx"
-    args: ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+    args: ["localdive", "mcp"]
 ```
 
 El complemento nativo está disponible desde un clon de este repositorio:
@@ -259,7 +265,7 @@ Combina esta entrada con `claude_desktop_config.json` y reinicia Claude Desktop:
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -275,7 +281,7 @@ Añádela a `.cursor/mcp.json` para un proyecto o a `~/.cursor/mcp.json` para to
     "localdive": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -288,7 +294,7 @@ Añádela a `~/.codex/config.toml`:
 ```toml
 [mcp_servers.localdive]
 command = "uvx"
-args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+args = ["localdive", "mcp"]
 ```
 
 ### OpenCode
@@ -301,7 +307,7 @@ Añádela a `opencode.jsonc`:
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }

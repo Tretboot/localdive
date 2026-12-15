@@ -6,7 +6,7 @@ screen and input tools of this machine.
 1. Install localdive:
 
    ```sh
-   uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+   uv tool install "localdive[all]"
    localdive setup
    localdive doctor
    ```

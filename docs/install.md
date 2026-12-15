@@ -20,16 +20,22 @@ scoop install localdive
 ### Any OS with uv
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### Any OS with pipx
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-PyPI and npm packages are coming.
+### Any OS with npm
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 The `all` extra includes the PySide6 overlay, sherpa-onnx voice support, sounddevice and the platform frameworks. The base package includes the CLI, MCP server, local runtime clients, screen capture, actions and agent loop.
 

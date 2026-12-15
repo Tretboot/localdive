@@ -8,7 +8,7 @@ There are two independent connections. Use the plugin to give Hermes localdive t
 1. Install localdive on the same machine:
 
    ```sh
-   uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+   uv tool install "localdive[all]"
    localdive setup
    ```
 
@@ -36,11 +36,11 @@ There are two independent connections. Use the plugin to give Hermes localdive t
 If you prefer the MCP server instead of the plugin:
 
 ```sh
-hermes mcp add localdive --command uvx --args --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+hermes mcp add localdive --command uvx --args localdive mcp
 hermes mcp list
 ```
 
-After the first PyPI release, the shorter MCP command is `uvx localdive mcp`.
+This configuration runs `uvx localdive mcp`.
 
 ## Use a Hermes model as localdive's brain
 

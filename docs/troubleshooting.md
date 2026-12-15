@@ -44,10 +44,10 @@ The model checks compare tags with Ollama. For LM Studio, llama.cpp, mlx-vlm, vL
 
 Open a new shell after installation. Check that uv's tool bin directory is on `PATH`, usually `$HOME/.local/bin` on macOS and Linux or `$env:USERPROFILE\.local\bin` on Windows.
 
-Reinstall from GitHub if the tool is missing:
+Reinstall from PyPI if the tool is missing:
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ## Setup does not download models
@@ -88,7 +88,7 @@ For X11, confirm that `DISPLAY` is set inside the desktop session. For Wayland, 
 The full installer includes both extras. Reinstall with:
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 A base installation can add the relevant extra through its package manager. Use `ui` for PySide6 and `voice` for sherpa-onnx plus sounddevice.

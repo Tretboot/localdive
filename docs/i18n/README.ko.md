@@ -70,16 +70,22 @@ scoop install localdive
 ### uv를 사용할 수 있는 모든 운영체제
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### pipx를 사용할 수 있는 모든 운영체제
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-PyPI 및 npm 패키지는 곧 제공됩니다.
+### npm을 사용할 수 있는 모든 운영체제
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 권장 프로필을 확인하고 모델 다운로드를 승인하세요.
 
@@ -222,13 +228,13 @@ localdive models pull balanced
 
 ## 에이전트에서 사용하기
 
-첫 PyPI 릴리스 전에는 다음 명령으로 MCP를 시작하세요.
+별도 설치 없이 다음 명령으로 MCP를 시작하세요.
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-릴리스 후에는 `uvx localdive mcp`를 사용할 수 있습니다. 기존 설치에서는 `localdive mcp`를 직접 실행하면 됩니다.
+기존 설치에서는 `localdive mcp`를 직접 실행하면 됩니다.
 
 ### Hermes Agent
 
@@ -238,7 +244,7 @@ uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive
 mcp_servers:
   localdive:
     command: "uvx"
-    args: ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+    args: ["localdive", "mcp"]
 ```
 
 네이티브 플러그인은 이 저장소의 클론에서 설치할 수 있습니다.
@@ -259,7 +265,7 @@ hermes plugins enable localdive
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -275,7 +281,7 @@ hermes plugins enable localdive
     "localdive": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -288,7 +294,7 @@ hermes plugins enable localdive
 ```toml
 [mcp_servers.localdive]
 command = "uvx"
-args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+args = ["localdive", "mcp"]
 ```
 
 ### OpenCode
@@ -301,7 +307,7 @@ args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }

@@ -9,9 +9,9 @@
 <p align="center">Talk to your computer. It listens, answers and does the task, with local models on your own machine.</p>
 
 <!-- mcp-name: io.github.EschatiaLabs/localdive -->
-<!-- Restore the PyPI badge after the first PyPI release. -->
 <p align="center">
   <a href="https://github.com/EschatiaLabs/localdive/actions/workflows/ci.yml"><img src="https://github.com/EschatiaLabs/localdive/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/localdive/"><img src="https://img.shields.io/pypi/v/localdive" alt="PyPI"></a>
   <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
   <img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776ab" alt="Python 3.11, 3.12 and 3.13">
   <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-176b58" alt="macOS, Windows and Linux">
@@ -69,16 +69,22 @@ scoop install localdive
 ### Any OS with uv
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### Any OS with pipx
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-PyPI and npm packages are coming.
+### Any OS with npm
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 Review the recommended profile and approve its model downloads:
 
@@ -221,13 +227,13 @@ You can also point the brain and eyes at any OpenAI-compatible server. A custom 
 
 ## Use it from your agent
 
-Until the first PyPI release, start MCP with this command:
+Start the MCP server without a separate installation:
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-After that release, `uvx localdive mcp` is the shorter form. An existing installation can run `localdive mcp` directly.
+An existing installation can run `localdive mcp` directly.
 
 ### Hermes Agent
 
@@ -237,7 +243,7 @@ Merge this entry into `~/.hermes/config.yaml`:
 mcp_servers:
   localdive:
     command: "uvx"
-    args: ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+    args: ["localdive", "mcp"]
 ```
 
 The native plugin is available from a clone of this repository:
@@ -258,7 +264,7 @@ Merge into `claude_desktop_config.json` and restart Claude Desktop:
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -274,7 +280,7 @@ Merge into `.cursor/mcp.json` in a project or `~/.cursor/mcp.json` for every pro
     "localdive": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -287,7 +293,7 @@ Merge into `~/.codex/config.toml`:
 ```toml
 [mcp_servers.localdive]
 command = "uvx"
-args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+args = ["localdive", "mcp"]
 ```
 
 ### OpenCode
@@ -300,7 +306,7 @@ Merge into `opencode.jsonc`:
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }

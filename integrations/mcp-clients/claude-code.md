@@ -3,12 +3,6 @@
 Add localdive as a user-scope MCP server:
 
 ```sh
-claude mcp add --transport stdio --scope user localdive -- uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
-```
-
-After the first PyPI release, use:
-
-```sh
 claude mcp add --transport stdio --scope user localdive -- uvx localdive mcp
 ```
 

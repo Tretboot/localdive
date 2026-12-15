@@ -70,16 +70,22 @@ scoop install localdive
 ### uvが使えるすべてのOS
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### pipxが使えるすべてのOS
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-PyPIパッケージとnpmパッケージは近日公開予定です。
+### npmが使えるすべてのOS
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 推奨プロファイルを確認し、モデルのダウンロードを承認します：
 
@@ -222,13 +228,13 @@ localdive models pull balanced
 
 ## エージェントから使う
 
-最初のPyPIリリースまでは、次のコマンドでMCPを起動します：
+個別にインストールせず、次のコマンドでMCPを起動します：
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-リリース後は`uvx localdive mcp`が短縮形になります。すでにインストール済みなら`localdive mcp`を直接実行できます。
+すでにインストール済みなら`localdive mcp`を直接実行できます。
 
 ### Hermes Agent
 
@@ -238,7 +244,7 @@ uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive
 mcp_servers:
   localdive:
     command: "uvx"
-    args: ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+    args: ["localdive", "mcp"]
 ```
 
 ネイティブプラグインはこのリポジトリのクローンから利用できます：
@@ -259,7 +265,7 @@ hermes plugins enable localdive
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -275,7 +281,7 @@ hermes plugins enable localdive
     "localdive": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -288,7 +294,7 @@ hermes plugins enable localdive
 ```toml
 [mcp_servers.localdive]
 command = "uvx"
-args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+args = ["localdive", "mcp"]
 ```
 
 ### OpenCode
@@ -301,7 +307,7 @@ args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }

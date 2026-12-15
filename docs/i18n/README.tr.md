@@ -68,16 +68,22 @@ scoop install localdive
 ### uv bulunan tüm işletim sistemleri
 
 ```sh
-uv tool install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+uv tool install "localdive[all]"
 ```
 
 ### pipx bulunan tüm işletim sistemleri
 
 ```sh
-pipx install "localdive[all] @ git+https://github.com/EschatiaLabs/localdive"
+pipx install "localdive[all]"
 ```
 
-PyPI ve npm paketleri yakında kullanıma sunulacak.
+### npm bulunan tüm işletim sistemleri
+
+```sh
+npm i -g localdive
+pnpm add -g localdive
+npx localdive
+```
 
 Önerilen profili inceleyin ve model indirmelerini onaylayın:
 
@@ -220,13 +226,13 @@ Beyin ve gözleri OpenAI uyumlu herhangi bir sunucuya da bağlayabilirsiniz. Öz
 
 ## Ajanınızdan kullanın
 
-İlk PyPI sürümüne kadar MCP'yi şu komutla başlatın:
+MCP'yi ayrı bir kurulum yapmadan şu komutla başlatın:
 
 ```sh
-uvx --from "localdive @ git+https://github.com/EschatiaLabs/localdive" localdive mcp
+uvx localdive mcp
 ```
 
-Sürümden sonra kısa biçim `uvx localdive mcp` olur. Mevcut bir kurulum doğrudan `localdive mcp` çalıştırabilir.
+Mevcut bir kurulum doğrudan `localdive mcp` çalıştırabilir.
 
 ### Hermes Agent
 
@@ -236,7 +242,7 @@ Bu girdiyi `~/.hermes/config.yaml` dosyasına ekleyin:
 mcp_servers:
   localdive:
     command: "uvx"
-    args: ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+    args: ["localdive", "mcp"]
 ```
 
 Yerel eklenti bu deponun bir klonundan kullanılabilir:
@@ -257,7 +263,7 @@ Aşağıdaki girdiyi `claude_desktop_config.json` ile birleştirip Claude Deskto
   "mcpServers": {
     "localdive": {
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -273,7 +279,7 @@ Bir proje için `.cursor/mcp.json`, tüm projeler için `~/.cursor/mcp.json` dos
     "localdive": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+      "args": ["localdive", "mcp"]
     }
   }
 }
@@ -286,7 +292,7 @@ Bir proje için `.cursor/mcp.json`, tüm projeler için `~/.cursor/mcp.json` dos
 ```toml
 [mcp_servers.localdive]
 command = "uvx"
-args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+args = ["localdive", "mcp"]
 ```
 
 ### OpenCode
@@ -299,7 +305,7 @@ args = ["--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "
     "servers": {
       "localdive": {
         "type": "local",
-        "command": ["uvx", "--from", "localdive @ git+https://github.com/EschatiaLabs/localdive", "localdive", "mcp"]
+        "command": ["uvx", "localdive", "mcp"]
       }
     }
   }
