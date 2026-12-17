@@ -66,6 +66,7 @@ dependencies = [
 
 [project.optional-dependencies]
 voice = ["sherpa-onnx>=2.0.4", "sounddevice>=0.5"]
+live = ["websockets>=14.0", "sounddevice>=0.5"]
 voxcpm = ["voxcpm>=2.0.3"]
 ui = ["PySide6>=6.7"]
 a11y = [
