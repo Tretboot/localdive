@@ -45,14 +45,14 @@ Source: [GitHub-hosted runner reference](https://docs.github.com/en/actions/refe
 
 The reported `lmstudio-community/Qwen3.5-9B-MLX-4bit` artifact is 5.95 GB before runtime state,
 KV cache, LM Studio and the operating system. It therefore cannot fit safely in the runner's
-7 GB. The probe uses `lmstudio-community/Qwen3.5-4B-MLX-4bit`, the next-largest Qwen3.5 MLX
-build. Its published artifact size is 3.03 GB and it is a 4-bit MLX vision model optimized for
-Apple silicon.
+7 GB. The probe uses the `qwen/qwen3.5-4b` LM Studio artifact, the next-largest Qwen3.5 build.
+LM Studio publishes it as a 3.75 GB vision model with a 4 GB minimum, and its artifact lists
+`lmstudio-community/Qwen3.5-4B-MLX-4bit` as the MLX 4-bit source.
 
 Sources:
 
 - [Qwen3.5 9B MLX model card](https://huggingface.co/lmstudio-community/Qwen3.5-9B-MLX-4bit)
-- [Qwen3.5 4B MLX model card](https://huggingface.co/lmstudio-community/Qwen3.5-4B-MLX-4bit)
+- [LM Studio Qwen3.5 4B artifact](https://lmstudio.ai/models/qwen/qwen3.5-4b)
 
 ## localdive configuration
 
@@ -100,4 +100,27 @@ This follows localdive's LM Studio preset and custom OpenAI-compatible server gu
 
 ## Results
 
-Pending the probe run.
+### Attempt 1
+
+Run: [50017905639, attempt 1](https://github.com/EschatiaLabs/localdive/actions/runs/50017905639)
+
+GitHub did not assign a macOS arm64 runner. The job had no runner name and executed zero steps.
+Its annotations reported macOS arm64 capacity constraints and then said that no hosted runner
+acquired the job after multiple attempts.
+
+### Attempt 2
+
+Run: [50017905639, attempt 2](https://github.com/EschatiaLabs/localdive/actions/runs/50017905639)
+
+The runner was macOS 26.7.3 arm64 with exactly 7.00 GiB (`hw.memsize: 7516192768`). `llmster`
+0.1.5-1 installed, and its daemon started successfully. The model download did not start because
+`lms get` resolves LM Studio Hub artifact names rather than bare Hugging Face repositories. The
+server returned:
+
+```text
+Failed to resolve artifact "lmstudio-community/qwen3.5-4b-mlx-4bit":
+The artifact does not exist or you do not have permission to read it
+```
+
+LM Studio's own catalog names the artifact `qwen/qwen3.5-4b`; its source list points to the same
+Hugging Face MLX 4-bit repository. The next attempt uses that catalog identifier.
