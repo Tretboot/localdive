@@ -1,5 +1,7 @@
+import os
 import re
 import sys
+from collections.abc import Iterable
 from copy import deepcopy
 from functools import lru_cache
 from importlib.resources import files
@@ -189,8 +191,62 @@ def resolve_decider(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _connection(settings: dict[str, Any]) -> dict[str, Any]:
-    keys = ("base_url", "api_key", "prefer_ipv4", "timeout", "load_timeout", "context")
+    keys = (
+        "base_url",
+        "api_key",
+        "api_key_env",
+        "prefer_ipv4",
+        "timeout",
+        "load_timeout",
+        "context",
+    )
     return {key: settings[key] for key in keys if key in settings}
+
+
+def configured_secrets(config: dict[str, Any]) -> list[str]:
+    """Collect literal api_key values and resolved api_key_env values from a configuration."""
+    found: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            if isinstance(value, dict):
+                walk(value)
+            elif key == "api_key" and isinstance(value, str) and value.strip():
+                found.add(value.strip())
+            elif key == "api_key_env" and isinstance(value, str) and value.strip():
+                env_val = os.environ.get(value.strip(), "").strip()
+                if env_val:
+                    found.add(env_val)
+
+    walk(config)
+    return sorted(found, key=len, reverse=True)
+
+
+def redact_text(text: str, secrets: Iterable[str]) -> str:
+    """Replace every configured secret occurrence in text with '***'."""
+    ordered = sorted(
+        {secret.strip() for secret in secrets if isinstance(secret, str) and secret.strip()},
+        key=len,
+        reverse=True,
+    )
+    for secret in ordered:
+        text = text.replace(secret, "***")
+    return text
+
+
+def redact_secrets(config: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a configuration with literal API keys masked for display."""
+    redacted: dict[str, Any] = {}
+    for key, value in config.items():
+        if isinstance(value, dict):
+            redacted[key] = redact_secrets(value)
+        elif key == "api_key" and isinstance(value, str) and value.strip():
+            redacted[key] = "***"
+        else:
+            redacted[key] = deepcopy(value)
+    return redacted
 
 
 def resolve_model(config: dict[str, Any], role: str) -> dict[str, Any]:
