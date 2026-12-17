@@ -1082,6 +1082,66 @@ def config_edit() -> None:
 
 
 @app.command()
+def live(
+    model: str | None = typer.Option(None, "--model", help="Gemini Live model ID override."),
+    fps: float | None = typer.Option(None, "--fps", help="Screen stream rate (up to 1.0 fps)."),
+    mic: bool = typer.Option(
+        True, "--mic/--no-mic", help="Stream microphone audio to Gemini Live."
+    ),
+    audio: bool = typer.Option(
+        True, "--audio/--no-audio", help="Play Gemini Live spoken audio responses."
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Plan actions without clicking/typing."),
+    text: str | None = typer.Option(None, "--text", help="Optional initial text prompt to send."),
+) -> None:
+    """Start a real-time Gemini Live 1-FPS video + voice session wired to localdive's executor."""
+    import asyncio
+
+    from localdive.agent.executor import Executor
+    from localdive.safety.policy import SafetyPolicy
+    from localdive.session.gemini_live import run_gemini_live
+
+    config = load_config()
+    if dry_run:
+        config["dry_run"] = True
+    runtime = api.Runtime(config)
+    executor = Executor(
+        runtime.get_screen(),
+        runtime.get_elements(),
+        runtime.get_windows(),
+        runtime.get_grounder(),
+        runtime.get_actuator,
+        ask=lambda prompt: False,
+        stop=runtime.stop,
+        policy=SafetyPolicy(
+            yolo=bool(config.get("allow_risky") or config.get("yolo")),
+            dry_run=bool(config.get("dry_run")),
+        ),
+        bus=runtime.bus,
+        brain=runtime.get_optional_brain(),
+    )
+    try:
+        asyncio.run(
+            run_gemini_live(
+                screen=runtime.get_screen(),
+                executor=executor,
+                config=config,
+                model=model,
+                fps=fps,
+                mic=mic,
+                audio_out=audio,
+                initial_text=text,
+                on_log=typer.echo,
+            )
+        )
+    except KeyboardInterrupt:
+        return
+    except ProviderError as error:
+        typer.echo(describe_error(error), err=True)
+        raise typer.Exit(1) from None
+
+
+@app.command()
 def version() -> None:
     """Print the localdive version."""
     typer.echo(f"localdive {__version__}")
