@@ -1,0 +1,163 @@
+name: probe m90 lm studio mlx
+
+on:
+  push:
+    branches:
+      - "probe/m90-*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-m90-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      MODEL_REPO: lmstudio-community/Qwen3.5-4B-MLX-4bit
+      MODEL_ID: qwen35-4b-mlx
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - name: Record runner
+        run: |
+          mkdir -p artifacts
+          {
+            uname -a
+            uname -m
+            sw_vers
+            sysctl hw.memsize
+            sysctl -n hw.memsize | awk '{printf "memory_gib=%.2f\n", $1 / 1024 / 1024 / 1024}'
+          } | tee artifacts/runner.txt
+      - name: Install localdive
+        run: uv sync --extra macos
+      - name: Run LM Studio MLX probes
+        id: probe
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p artifacts
+          server_log_pid=""
+          model_log_pid=""
+          cleanup() {
+            if [[ -n "$server_log_pid" ]]; then
+              kill "$server_log_pid" 2>/dev/null || true
+              wait "$server_log_pid" 2>/dev/null || true
+            fi
+            if [[ -n "$model_log_pid" ]]; then
+              kill "$model_log_pid" 2>/dev/null || true
+              wait "$model_log_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          set -e
+          curl -fsSL https://lmstudio.ai/install.sh | bash 2>&1 | tee artifacts/llmster-install.log
+          export PATH="$HOME/.lmstudio/bin:$PATH"
+          lms --version | tee artifacts/lms-version.txt
+          lms daemon up --json | tee artifacts/lms-daemon.json
+          lms log stream --source server --json > artifacts/lmstudio-server.log 2>&1 &
+          server_log_pid=$!
+          lms log stream --source model --filter input,output --json \
+            > artifacts/lmstudio-model-io.log 2>&1 &
+          model_log_pid=$!
+          lms get "$MODEL_REPO" --mlx 2>&1 | tee artifacts/lms-get.log
+          lms ls 2>&1 | tee artifacts/lms-ls.log
+          lms load --estimate-only "$MODEL_REPO" --context-length 4096 --gpu max \
+            2>&1 | tee artifacts/lms-estimate.log
+          lms load "$MODEL_REPO" --identifier "$MODEL_ID" --context-length 4096 --gpu max \
+            2>&1 | tee artifacts/lms-load.log
+          lms server start --port 1234 2>&1 | tee artifacts/lms-server-start.log
+          curl --fail --retry 20 --retry-delay 2 --retry-connrefused \
+            http://127.0.0.1:1234/v1/models | tee artifacts/openai-models.json
+          curl --fail http://127.0.0.1:1234/api/v1/models | tee artifacts/lmstudio-models.json
+
+          config_path="$(uv run localdive config path)"
+          mkdir -p "$(dirname "$config_path")"
+          cat > "$config_path" <<'EOF'
+          profile = "balanced"
+          planner = "decision"
+          act_min_confidence = 0.0
+          max_steps = 3
+          cursor_speed = 0.0
+          allow_risky = true
+
+          [brain]
+          runtime = "lmstudio"
+          model = "qwen35-4b-mlx"
+          vision = true
+          base_url = "http://127.0.0.1:1234/v1"
+          timeout = 300.0
+          load_timeout = 600.0
+          context = 4096
+
+          [eyes]
+          runtime = "lmstudio"
+          model = "qwen35-4b-mlx"
+          adapter = "generic-json"
+          vision = true
+          base_url = "http://127.0.0.1:1234/v1"
+          timeout = 300.0
+          load_timeout = 600.0
+          context = 4096
+
+          [decider]
+          runtime = "lmstudio"
+          model = "qwen35-4b-mlx"
+          base_url = "http://127.0.0.1:1234/v1"
+          timeout = 300.0
+          load_timeout = 600.0
+          context = 4096
+          EOF
+          uv run localdive config show > artifacts/localdive-config.txt
+
+          printf 'M90 LM Studio MLX probe\n' > /tmp/localdive-m90.txt
+          set +e
+          open -W -a TextEdit /tmp/localdive-m90.txt > artifacts/textedit-open.log 2>&1 &
+          textedit_pid=$!
+          sleep 5
+          screencapture -x artifacts/textedit-screen.png 2> artifacts/screencapture.log
+          screenshot_status=$?
+          uv run localdive doctor 2>&1 | tee artifacts/localdive-doctor.log
+          doctor_status=${PIPESTATUS[0]}
+
+          uv run localdive do "Reveal the menu in TextEdit that contains the New command" \
+            --planner llm --verbose --yolo 2>&1 | tee artifacts/localdive-llm.log
+          llm_status=${PIPESTATUS[0]}
+          uv run localdive logs > artifacts/localdive-llm-last-run.log 2>&1
+          osascript -e 'tell application "System Events" to key code 53' \
+            > artifacts/escape-after-llm.log 2>&1
+          open -a TextEdit /tmp/localdive-m90.txt >> artifacts/textedit-open.log 2>&1
+          sleep 2
+
+          uv run localdive do "Reveal the menu in TextEdit that contains the New command" \
+            --planner decision --verbose --yolo 2>&1 | tee artifacts/localdive-decision.log
+          decision_status=${PIPESTATUS[0]}
+          uv run localdive logs > artifacts/localdive-decision-last-run.log 2>&1
+          kill "$textedit_pid" 2>/dev/null || true
+          wait "$textedit_pid" 2>/dev/null || true
+          set -e
+
+          {
+            echo "screenshot_status=$screenshot_status"
+            echo "doctor_status=$doctor_status"
+            echo "llm_status=$llm_status"
+            echo "decision_status=$decision_status"
+          } | tee artifacts/status.txt
+
+          if [[ $doctor_status -ne 0 || $llm_status -ne 0 || $decision_status -ne 0 ]]; then
+            exit 1
+          fi
+      - name: Upload probe evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: m90-lmstudio-mlx-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: error
