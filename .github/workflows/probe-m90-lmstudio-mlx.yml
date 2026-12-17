@@ -127,7 +127,7 @@ jobs:
           uv run localdive doctor 2>&1 | tee artifacts/localdive-doctor.log
           doctor_status=${PIPESTATUS[0]}
 
-          uv run localdive do "Reveal the menu in TextEdit that contains the New command" \
+          uv run localdive do "Click the minimize button in TextEdit" \
             --planner llm --verbose --yolo 2>&1 | tee artifacts/localdive-llm.log
           llm_status=${PIPESTATUS[0]}
           uv run localdive logs > artifacts/localdive-llm-last-run.log 2>&1
@@ -136,7 +136,7 @@ jobs:
           open -a TextEdit /tmp/localdive-m90.txt >> artifacts/textedit-open.log 2>&1
           sleep 2
 
-          uv run localdive do "Reveal the menu in TextEdit that contains the New command" \
+          uv run localdive do "Click the minimize button in TextEdit" \
             --planner decision --verbose --yolo 2>&1 | tee artifacts/localdive-decision.log
           decision_status=${PIPESTATUS[0]}
           uv run localdive logs > artifacts/localdive-decision-last-run.log 2>&1
