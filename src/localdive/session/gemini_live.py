@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import queue
+import sys
 import threading
 from collections.abc import Callable
 from contextlib import suppress
@@ -292,6 +293,7 @@ async def run_gemini_live(
 
     stop_event = asyncio.Event()
     force_frame = asyncio.Event()
+    setup_ready = asyncio.Event()
     player: _AudioPlayer | None = None
     mic_stream: Any = None
     loop = asyncio.get_running_loop()
@@ -308,7 +310,13 @@ async def run_gemini_live(
         try:
             import sounddevice as sd
 
-            in_dev = (config.get("listen") or {}).get("input_device")
+            from localdive.voice.audio import resolve_input_device
+
+            raw_dev = (config.get("listen") or {}).get("input_device")
+            try:
+                in_dev = resolve_input_device(raw_dev) if raw_dev is not None else None
+            except Exception:  # noqa: BLE001
+                in_dev = None
             audio_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=32)
 
             def on_mic(indata: np.ndarray, _frames: int, _time: Any, _status: Any) -> None:
@@ -325,10 +333,12 @@ async def run_gemini_live(
             )
             mic_stream.start()
         except Exception as exc:  # noqa: BLE001
-            on_log(f"Microphone unavailable ({exc}); use --text or check [listen] input_device.")
+            on_log(f"Microphone unavailable ({exc}); type a message below or use --text.")
             mic_stream = None
 
     async def stream_video() -> None:
+        with suppress(TimeoutError):
+            await asyncio.wait_for(setup_ready.wait(), timeout=10.0)
         prev_thumb: bytes | None = None
         interval = 1.0 / max(0.1, min(selected_fps, 1.0))
         while not stop_event.is_set():
@@ -349,12 +359,32 @@ async def run_gemini_live(
     async def stream_mic() -> None:
         if mic_stream is None:
             return
+        with suppress(TimeoutError):
+            await asyncio.wait_for(setup_ready.wait(), timeout=10.0)
         while not stop_event.is_set():
             chunk = await audio_queue.get()
             await client.send_audio(chunk, sample_rate=INPUT_AUDIO_RATE)
 
+    async def stream_stdin() -> None:
+        with suppress(TimeoutError):
+            await asyncio.wait_for(setup_ready.wait(), timeout=10.0)
+        on_log("Type a message and press Enter anytime (Ctrl+C to exit).")
+        while not stop_event.is_set():
+            line = await asyncio.to_thread(sys.stdin.readline)
+            if not line:
+                return
+            cleaned = line.strip()
+            if cleaned:
+                force_frame.set()
+                await asyncio.sleep(0.15)
+                await client.send_text(cleaned)
+
     async def handle_events() -> None:
         async for event in client.events():
+            if event.kind == "setup_complete":
+                setup_ready.set()
+                on_log("[live] handshake complete, streaming screen.")
+                continue
             await _handle_event(event, client, executor, player, force_frame, on_log)
 
     tasks = [
@@ -363,8 +393,12 @@ async def run_gemini_live(
     ]
     if mic_stream is not None:
         tasks.append(asyncio.create_task(stream_mic()))
+    if sys.stdin is not None and getattr(sys.stdin, "isatty", lambda: False)():
+        tasks.append(asyncio.create_task(stream_stdin()))
 
     if initial_text:
+        with suppress(TimeoutError):
+            await asyncio.wait_for(setup_ready.wait(), timeout=10.0)
         force_frame.set()
         await asyncio.sleep(0.25)
         await client.send_text(initial_text)

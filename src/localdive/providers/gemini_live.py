@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
+from localdive.config import redact_text
 from localdive.providers.openai_compat import ProviderError
 
 DEFAULT_LIVE_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
@@ -91,7 +92,10 @@ def build_setup_message(config: LiveConfig) -> dict[str, Any]:
     model = config.model.strip()
     if not model.startswith("models/"):
         model = f"models/{model}"
-    modalities = ["AUDIO"] if config.audio_output else ["TEXT"]
+    # Native-audio Gemini Live models require AUDIO response modality even when local playback
+    # is muted; outputAudioTranscription still yields clean text transcripts.
+    wants_audio = config.audio_output or "native-audio" in model.lower()
+    modalities = ["AUDIO"] if wants_audio else ["TEXT"]
     setup: dict[str, Any] = {
         "model": model,
         "generationConfig": {"responseModalities": modalities},
@@ -101,7 +105,7 @@ def build_setup_message(config: LiveConfig) -> dict[str, Any]:
             {"handle": config.resumption_handle} if config.resumption_handle else {}
         ),
     }
-    if config.audio_output:
+    if wants_audio:
         setup["outputAudioTranscription"] = {}
     if config.system_instruction.strip():
         setup["systemInstruction"] = {"parts": [{"text": config.system_instruction.strip()}]}
@@ -221,8 +225,18 @@ class GeminiLiveClient:
                     "Install it with: pip install 'localdive[live]' or pip install websockets",
                 ) from exc
             connect_fn = ws_connect
-        self._ws = await connect_fn(url, max_size=16 * 1024 * 1024)
-        await self._send_json(build_setup_message(self.config))
+        try:
+            self._ws = await connect_fn(url, max_size=16 * 1024 * 1024)
+            await self._send_json(build_setup_message(self.config))
+        except ProviderError:
+            raise
+        except Exception as exc:
+            detail = redact_text(str(exc), [self._api_key])
+            raise ProviderError(
+                f"Cannot connect to Gemini Live: {detail}",
+                "unreachable",
+                "Check GEMINI_API_KEY, network access, and the live.model setting.",
+            ) from None
 
     async def close(self) -> None:
         if self._ws is not None:
