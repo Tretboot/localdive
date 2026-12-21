@@ -295,6 +295,7 @@ async def run_gemini_live(
     force_frame = asyncio.Event()
     setup_ready = asyncio.Event()
     first_frame_sent = asyncio.Event()
+    latest_frame: dict[str, bytes | None] = {"jpeg": None}
     player: _AudioPlayer | None = None
     mic_stream: Any = None
     loop = asyncio.get_running_loop()
@@ -369,17 +370,30 @@ async def run_gemini_live(
             try:
                 shot = await asyncio.to_thread(screen.capture)
                 jpeg, thumb = await asyncio.to_thread(encode_live_frame, shot.image)
+                latest_frame["jpeg"] = jpeg
                 forced = force_frame.is_set()
                 if forced or frames_differ(prev_thumb, thumb):
                     sent = await client.send_frame(jpeg, force=forced)
                     if sent:
                         prev_thumb = thumb
                         force_frame.clear()
-                        first_frame_sent.set()
+                        if not first_frame_sent.is_set():
+                            first_frame_sent.set()
+                            kb = len(jpeg) // 1024
+                            emit_line(f"[video] screen stream active ({kb} KB/frame).")
             except Exception as exc:  # noqa: BLE001
                 emit_line(f"[video] capture warning: {exc}")
             with suppress(TimeoutError):
                 await asyncio.wait_for(force_frame.wait(), timeout=interval)
+
+    async def capture_fresh_jpeg() -> bytes | None:
+        try:
+            shot = await asyncio.to_thread(screen.capture)
+            jpeg, _ = await asyncio.to_thread(encode_live_frame, shot.image)
+            latest_frame["jpeg"] = jpeg
+            return jpeg
+        except Exception:  # noqa: BLE001
+            return latest_frame["jpeg"]
 
     async def stream_mic() -> None:
         if mic_stream is None:
@@ -400,9 +414,8 @@ async def run_gemini_live(
                 return
             cleaned = line.strip()
             if cleaned:
-                force_frame.set()
-                await asyncio.sleep(0.25)
-                await client.send_text(cleaned)
+                jpeg = await capture_fresh_jpeg()
+                await client.send_text(cleaned, image_jpeg=jpeg)
 
     async def handle_events() -> None:
         async for event in client.events():
@@ -433,8 +446,8 @@ async def run_gemini_live(
     if initial_text:
         with suppress(TimeoutError):
             await asyncio.wait_for(first_frame_sent.wait(), timeout=10.0)
-        await asyncio.sleep(0.25)
-        await client.send_text(initial_text)
+        jpeg = latest_frame["jpeg"] or await capture_fresh_jpeg()
+        await client.send_text(initial_text, image_jpeg=jpeg)
 
     try:
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

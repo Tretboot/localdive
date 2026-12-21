@@ -286,8 +286,28 @@ class GeminiLiveClient:
         )
         return True
 
-    async def send_text(self, text: str) -> None:
-        # Use realtimeInput.text so the turn sees frames streamed via realtimeInput.video.
+    async def send_text(self, text: str, *, image_jpeg: bytes | None = None) -> None:
+        if image_jpeg:
+            # Attach the freshest frame atomically so typed turns never race video ingestion.
+            encoded = base64.b64encode(image_jpeg).decode("ascii")
+            await self._send_json(
+                {
+                    "clientContent": {
+                        "turns": [
+                            {
+                                "role": "user",
+                                "parts": [
+                                    {"inlineData": {"mimeType": "image/jpeg", "data": encoded}},
+                                    {"text": text},
+                                ],
+                            }
+                        ],
+                        "turnComplete": True,
+                    }
+                }
+            )
+            return
+        # Without an inline frame, use realtimeInput.text so it shares the realtime video stream.
         await self._send_json({"realtimeInput": {"text": text}})
 
     async def send_tool_response(self, call_id: str, name: str, result: dict[str, Any]) -> None:
