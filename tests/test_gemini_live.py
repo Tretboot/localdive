@@ -209,3 +209,41 @@ def test_frame_encoding_change_gating_and_tool_dispatch() -> None:
     assert command_from_tool_call("scroll", {"direction": "down", "amount": 4}) == Command(
         "scroll", "", direction="down", amount=4
     )
+
+
+def test_native_audio_model_keeps_audio_modality_when_speaker_muted() -> None:
+    payload = build_setup_message(LiveConfig(model=DEFAULT_LIVE_MODEL, audio_output=False))
+    setup = payload["setup"]
+    assert setup["generationConfig"]["responseModalities"] == ["AUDIO"]
+    assert "outputAudioTranscription" in setup
+
+
+def test_cli_live_command_wires_runtime_screen_and_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typer.testing import CliRunner
+
+    from localdive import cli
+    from localdive.config import profile_config
+    from localdive.session import gemini_live as live_session
+
+    captured: dict[str, Any] = {}
+
+    async def fake_run_gemini_live(**kwargs: Any) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(cli, "load_config", lambda: profile_config("tiny"))
+    monkeypatch.setattr(live_session, "run_gemini_live", fake_run_gemini_live)
+
+    result = CliRunner().invoke(
+        cli.app,
+        ["live", "--dry-run", "--no-mic", "--no-audio", "--text", "Hallo"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["screen"] is not None
+    assert captured["executor"].policy.dry_run is True
+    assert captured["mic"] is False
+    assert captured["audio_out"] is False
+    assert captured["initial_text"] == "Hallo"
+

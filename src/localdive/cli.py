@@ -1300,12 +1300,12 @@ def live(
         config["dry_run"] = True
     runtime = api.Runtime(config)
     executor = Executor(
-        runtime.get_screen(),
+        runtime.screen,
         runtime.get_elements(),
-        runtime.get_windows(),
+        runtime.windows,
         runtime.get_grounder(),
         runtime.get_actuator,
-        ask=lambda prompt: False,
+        ask=lambda prompt: typer.confirm(prompt, default=False),
         stop=runtime.stop,
         policy=SafetyPolicy(
             yolo=bool(config.get("allow_risky") or config.get("yolo")),
@@ -1317,7 +1317,7 @@ def live(
     try:
         asyncio.run(
             run_gemini_live(
-                screen=runtime.get_screen(),
+                screen=runtime.screen,
                 executor=executor,
                 config=config,
                 model=model,
@@ -1332,6 +1332,8 @@ def live(
         return
     except ProviderError as error:
         typer.echo(describe_error(error), err=True)
+        if error.fix:
+            typer.echo(f"  Fix: {error.fix}", err=True)
         raise typer.Exit(1) from None
 
 
