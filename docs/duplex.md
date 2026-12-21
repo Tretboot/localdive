@@ -82,7 +82,7 @@ Use headphones for reliable hands-free interruption. Speakers, room acoustics an
 
 | Event | Data |
 |---|---|
-| `session.state` | `listening`, `speaking`, `stopping`, `acting`, `mic_muted`, `reply_voice` booleans |
+| `session.state` | `listening`, `speaking`, `stopping`, `acting`, `paused`, `mic_muted`, `reply_voice` booleans |
 | `input_audio.level` | `rms`, from 0 to 1 |
 | `input_audio.speech_started` | `item_id` |
 | `input_audio.speech_stopped` | `item_id` |
@@ -99,6 +99,7 @@ Use headphones for reliable hands-free interruption. Speakers, room acoustics an
 | `pointer.show` | `x`, `y`, `label` in global screen pixels |
 | `pointer.hide` | Empty data object |
 | `confirm.request` | `response_id`, `prompt`, `options` |
+| `takeover` | `active` boolean (true while human mouse takeover pauses an acting task) |
 | `response.done` | `response_id`, `status` (`completed`, `cancelled`, `failed` or `asked`) |
 | `error` | `message` |
 

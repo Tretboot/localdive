@@ -1016,3 +1016,52 @@ def test_speaker_stop_error_does_not_swallow_a_stop_word(monkeypatch: pytest.Mon
         assert wait_for(lambda: not log.state()["stopping"])
         assert log.of("response.audio.stopped")[0]["reason"] == "interrupted"
         assert len(backend.calls) == 1
+
+
+def test_takeover_publishes_state_and_clears_when_cancelled_mid_pause() -> None:
+    class TakeoverBackend(FakeBackend):
+        def __init__(self) -> None:
+            super().__init__(route="act")
+            self.emit_fn: Callable[[str, dict[str, Any]], None] | None = None
+
+        def run(
+            self,
+            text: str,
+            route: str,
+            turns: tuple[dict[str, str], ...],
+            emit: Callable[[str, dict[str, Any]], None],
+            confirm: Callable[[str, list[str]], str] | None,
+            cancelled: threading.Event,
+        ) -> dict[str, Any]:
+            self.emit_fn = emit
+            return super().run(text, route, turns, emit, confirm, cancelled)
+
+    backend = TakeoverBackend()
+    backend.block.clear()
+    with live(backend) as (session, log, _):
+        session.submit_text("Click Save")
+        assert backend.run_started.wait(1)
+        assert backend.emit_fn is not None
+
+        backend.emit_fn("takeover", {"active": True})
+        backend.emit_fn("takeover", {"active": True})  # deduplicated
+        assert wait_for(lambda: log.state()["paused"] is True)
+        assert log.of("takeover") == [{"active": True}]
+
+        backend.emit_fn("takeover", {"active": False})
+        assert wait_for(lambda: log.state()["paused"] is False)
+        assert log.of("takeover") == [{"active": True}, {"active": False}]
+
+        # Re-enter takeover, then cancel before takeover(False) arrives.
+        backend.emit_fn("takeover", {"active": True})
+        assert wait_for(lambda: log.state()["paused"] is True)
+        session.cancel()
+        assert wait_for(lambda: log.statuses() == ["cancelled"])
+        assert log.state()["paused"] is False
+        assert log.of("takeover") == [
+            {"active": True},
+            {"active": False},
+            {"active": True},
+            {"active": False},
+        ]
+        backend.block.set()
