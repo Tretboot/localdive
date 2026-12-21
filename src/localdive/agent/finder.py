@@ -47,6 +47,7 @@ from localdive.perception.change import difference, wait_until_still
 from localdive.perception.screen import capture_place
 from localdive.perception.windows import Window, WindowSource
 from localdive.safety.killswitch import KillSwitch
+from localdive.safety.policy import press_risk
 
 How = Literal["", "accessibility", "eyes", "keyboard", "system"]
 
@@ -261,9 +262,18 @@ class Finder:
     def named(self, target: str, scene: Scene) -> Spot | None:
         """Find a control by its exact name, in the words of the app or of another language."""
         for reading in readings(target):
-            found = innermost(
-                [element for element in exact(reading, scene.elements) if element.role in CONTROLS]
-            )
+            candidates = [
+                element for element in exact(reading, scene.elements) if element.role in CONTROLS
+            ]
+            found = innermost(candidates)
+            # Offscreen copies are safe to ignore for harmless names; a destructive name still asks.
+            if (
+                len(found) > 1
+                and any(not element.visible for element in found)
+                and not any(press_risk(element.name, element.role) for element in found)
+            ):
+                shown = [element for element in found if element.visible]
+                found = innermost(shown) if shown else found
             if len(found) == 1:
                 return spot_of(found[0])
             if found and reading.name:
@@ -336,6 +346,12 @@ class Finder:
 
     def _chosen(self, found: list[Element], reading: Reading, target: str, scene: Scene) -> Spot:
         """One of several controls with the same name."""
+        if not reading.ordinal and not reading.place:
+            usable = [element for element in found if element.enabled]
+            if len(usable) == 1:
+                return spot_of(usable[0])
+            if usable:
+                found = usable
         if reading.ordinal:
             rows = sorted(found, key=lambda e: (round(e.center[1] / 12), e.center[0]))
             index = reading.ordinal - 1 if reading.ordinal > 0 else len(rows) - 1
