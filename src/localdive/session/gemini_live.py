@@ -3,21 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import math
 import queue
+import re
 import sys
 import threading
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import AbstractContextManager, nullcontext, suppress
+from dataclasses import dataclass, field
 from io import BytesIO
-from typing import Any
+from typing import Any, TextIO
+from urllib.parse import urlsplit
 
 import numpy as np
 from PIL import Image
 
 from localdive.agent.commands import Command
 from localdive.agent.executor import Executor, StepResult
+from localdive.agent.result import ConfirmationUnavailable
+from localdive.config import configured_secrets, redact_text
 from localdive.interfaces import Screen
 from localdive.providers.gemini_live import (
+    DEFAULT_BASE_URL,
     DEFAULT_LIVE_MODEL,
     INPUT_AUDIO_RATE,
     OUTPUT_AUDIO_RATE,
@@ -25,9 +33,14 @@ from localdive.providers.gemini_live import (
     LiveConfig,
     LiveEvent,
 )
+from localdive.providers.openai_compat import ProviderError
+from localdive.safety.killswitch import KillSwitch, StoppedError
 
 LIVE_FRAME_MAX_SIDE = 1024
 LIVE_JPEG_QUALITY = 70
+_VALID_SCROLL_DIRECTIONS = frozenset({"up", "down", "left", "right"})
+_PLUS_SPLIT = re.compile(r"(?<=[^\s+])\s*\+\s*")
+
 LIVE_SYSTEM_PROMPT = (
     "You are localdive, a live desktop assistant watching the user's screen in real time "
     "and listening to their voice. Be concise and speak in the user's language. "
@@ -145,54 +158,271 @@ def frames_differ(prev_thumb: bytes | None, next_thumb: bytes, *, threshold: flo
     return float(np.mean(np.abs(a - b))) >= threshold
 
 
+def _as_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return False
+
+
+def _parse_keys(raw_keys: object) -> tuple[str, ...]:
+    if isinstance(raw_keys, str):
+        stripped = raw_keys.strip()
+        if not stripped:
+            return ()
+        parts = [stripped] if len(stripped) == 1 else _PLUS_SPLIT.split(stripped)
+        return tuple(part.strip().lower() for part in parts if part.strip())
+    if isinstance(raw_keys, (list, tuple)):
+        keys: list[str] = []
+        for item in raw_keys:
+            if not isinstance(item, (str, int, float)) or isinstance(item, bool):
+                continue
+            token = str(item).strip()
+            if not token:
+                continue
+            parts = [token] if len(token) == 1 else _PLUS_SPLIT.split(token)
+            keys.extend(part.strip().lower() for part in parts if part.strip())
+        return tuple(keys)
+    return ()
+
+
 def command_from_tool_call(name: str, args: dict[str, Any]) -> Command | None:
     """Map a Gemini Live functionCall to a localdive Command."""
+    if not isinstance(args, dict):
+        return None
     if name == "open_app":
-        app_name = str(args.get("name") or "").strip()
-        return Command("open", app_name) if app_name else None
+        raw_name = args.get("name")
+        if not isinstance(raw_name, str):
+            return None
+        app_name = raw_name.strip()
+        if not app_name:
+            return None
+        scheme = urlsplit(app_name).scheme.lower()
+        return Command("goto" if scheme in {"http", "https"} else "open", app_name)
     if name == "click_target":
-        target = str(args.get("target") or "").strip()
+        raw_target = args.get("target")
+        if not isinstance(raw_target, str):
+            return None
+        target = raw_target.strip()
         if not target:
             return None
-        if args.get("double"):
+        if _as_bool(args.get("double")):
             return Command("double_click", target)
-        if args.get("right"):
+        if _as_bool(args.get("right")):
             return Command("right_click", target)
         return Command("click", target)
     if name == "type_text":
-        text = str(args.get("text") or "")
-        target = str(args.get("target") or "").strip()
-        return Command("type", target, text=text)
+        raw_text = args.get("text")
+        if not isinstance(raw_text, str) or not raw_text:
+            return None
+        raw_target = args.get("target")
+        target = raw_target.strip() if isinstance(raw_target, str) else ""
+        return Command("type", target, text=raw_text)
     if name == "press_keys":
-        raw_keys = args.get("keys") or []
-        keys = tuple(str(k).strip().lower() for k in raw_keys if str(k).strip())
+        keys = _parse_keys(args.get("keys"))
         return Command("press", keys=keys) if keys else None
     if name == "scroll":
-        direction = str(args.get("direction") or "down").strip().lower()
-        amount = max(1, min(20, int(args.get("amount") or 3)))
-        target = str(args.get("target") or "").strip()
+        raw_direction = args.get("direction")
+        direction = (
+            raw_direction.strip().lower()
+            if isinstance(raw_direction, str) and raw_direction.strip()
+            else "down"
+        )
+        if direction not in _VALID_SCROLL_DIRECTIONS:
+            return None
+        raw_amount = args.get("amount")
+        if raw_amount is None:
+            amount = 3
+        elif isinstance(raw_amount, bool):
+            return None
+        else:
+            try:
+                amount = max(1, min(20, int(raw_amount)))
+            except (TypeError, ValueError):
+                return None
+        raw_target = args.get("target")
+        target = raw_target.strip() if isinstance(raw_target, str) else ""
         return Command("scroll", target, direction=direction, amount=amount)
     if name == "wait":
-        seconds = max(0.2, min(10.0, float(args.get("seconds") or 1.0)))
+        raw_seconds = args.get("seconds")
+        if raw_seconds is None:
+            seconds = 1.0
+        elif isinstance(raw_seconds, bool):
+            return None
+        else:
+            try:
+                parsed = float(raw_seconds)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(parsed):
+                return None
+            seconds = max(0.2, min(10.0, parsed))
         return Command("wait", seconds=seconds)
     return None
 
 
-def dispatch_tool_call(executor: Executor, name: str, args: dict[str, Any]) -> dict[str, Any]:
+def _safe_tool_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Omit typed text before writing tool invocations to logs."""
+    if name == "type_text" and "text" in args:
+        return {**args, "text": "[text omitted]"}
+    return dict(args)
+
+
+def _safe_tool_result_for_log(name: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Avoid echoing typed text in console logs for type_text results."""
+    if name == "type_text" and result.get("ok") and result.get("summary"):
+        return {**result, "summary": "Typed [text omitted]."}
+    return dict(result)
+
+
+def dispatch_tool_call(
+    executor: Executor,
+    name: str,
+    args: dict[str, Any],
+    *,
+    takeover: Callable[[], AbstractContextManager[Any]] | None = None,
+) -> dict[str, Any]:
     """Execute one Gemini Live tool call via localdive's Executor and return JSON result."""
+    stop = getattr(executor, "stop", None)
+    if stop is not None and getattr(stop, "stopped", False):
+        return {"ok": False, "code": "stopped", "error": "Task stopped by user."}
     command = command_from_tool_call(name, args)
     if command is None:
-        return {"ok": False, "error": f"Unknown or incomplete tool call: {name}"}
+        return {
+            "ok": False,
+            "code": "invalid",
+            "error": f"Unknown or incomplete tool call: {name}",
+        }
+    watcher = takeover() if takeover is not None else nullcontext()
     try:
-        result: StepResult = executor.run(command)
+        with watcher:
+            result: StepResult = executor.run(command)
+    except StoppedError:
+        return {"ok": False, "code": "stopped", "error": "Task stopped by user."}
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)}
-    return {
+        return {"ok": False, "code": "error", "error": str(exc)}
+    response: dict[str, Any] = {
         "ok": bool(result.ok),
         "summary": result.summary,
         "error": result.error,
         "how": result.how,
     }
+    if result.code:
+        response["code"] = result.code
+    if result.reason:
+        response["reason"] = result.reason
+    return response
+
+
+@dataclass
+class _PendingConfirm:
+    event: threading.Event = field(default_factory=threading.Event)
+    answer: str | None = None
+    eof: bool = False
+
+
+class StdinBroker:
+    """Coordinate interactive stdin chat and risky-action confirmation prompts on one reader.
+
+    When ``stream_stdin`` is active, confirmation prompts routed through :meth:`ask` consume the
+    next line from the single stdin reader instead of racing ``sys.stdin.readline()`` across
+    threads. When stdin chat is inactive, :meth:`ask` delegates to ``fallback_ask``.
+    """
+
+    def __init__(
+        self,
+        *,
+        fallback_ask: Callable[[str], bool] | None = None,
+        stop: KillSwitch | None = None,
+        output: Callable[[str], None] = print,
+    ) -> None:
+        self._fallback_ask = fallback_ask
+        self._stop = stop
+        self._output = output
+        self._lock = threading.Lock()
+        self._ask_lock = threading.Lock()
+        self._active = False
+        self._closed = False
+        self._pending: _PendingConfirm | None = None
+
+    def set_output(self, output: Callable[[str], None]) -> None:
+        with self._lock:
+            self._output = output
+
+    def activate(self) -> None:
+        with self._lock:
+            self._active = True
+            self._closed = False
+
+    def deactivate(self) -> None:
+        with self._lock:
+            self._active = False
+            pending, self._pending = self._pending, None
+        if pending is not None:
+            pending.eof = True
+            pending.event.set()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._active = False
+            pending, self._pending = self._pending, None
+        if pending is not None:
+            pending.eof = True
+            pending.event.set()
+
+    def deliver_line(self, line: str) -> bool:
+        """Route one stdin line to an active confirmation prompt if one is waiting."""
+        with self._lock:
+            pending = self._pending
+            if pending is None:
+                return False
+            self._pending = None
+        pending.answer = line
+        pending.event.set()
+        return True
+
+    def ask(self, prompt: str) -> bool:
+        """Ask the user to confirm a risky action. Fails closed when no terminal can answer."""
+        with self._ask_lock:
+            with self._lock:
+                active = self._active and not self._closed
+                output = self._output
+            if not active:
+                if self._fallback_ask is not None:
+                    return self._fallback_ask(prompt)
+                raise ConfirmationUnavailable(
+                    f"No terminal is connected to answer this question: {prompt}"
+                )
+            pending = _PendingConfirm()
+            with self._lock:
+                if not self._active or self._closed:
+                    raise ConfirmationUnavailable(
+                        f"No terminal is connected to answer this question: {prompt}"
+                    )
+                self._pending = pending
+            output(f"[confirm] {prompt} [y/N]: ")
+            try:
+                while not pending.event.wait(0.05):
+                    if self._stop is not None and self._stop.stopped:
+                        return False
+                    with self._lock:
+                        if self._closed or not self._active:
+                            raise ConfirmationUnavailable(
+                                f"No terminal is connected to answer this question: {prompt}"
+                            )
+            finally:
+                with self._lock:
+                    if self._pending is pending:
+                        self._pending = None
+            if pending.eof or pending.answer is None:
+                raise ConfirmationUnavailable(
+                    f"No terminal is connected to answer this question: {prompt}"
+                )
+            return pending.answer.strip().lower() in {"y", "yes"}
 
 
 class _AudioPlayer:
@@ -202,11 +432,17 @@ class _AudioPlayer:
         self._device = device
         self._chunks: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
         self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
         self._buffer = bytearray()
+        self._stream: Any = None
 
     def start(self) -> None:
-        import sounddevice as sd
+        sd = importlib.import_module("sounddevice")
+        resolved = self._device
+        if resolved is not None:
+            from localdive.voice.audio import resolve_device
+
+            with suppress(Exception):
+                resolved = resolve_device(resolved, kind="output")
 
         def callback(outdata: np.ndarray, frames: int, _time: Any, _status: Any) -> None:
             needed = frames * 2
@@ -231,7 +467,7 @@ class _AudioPlayer:
             samplerate=OUTPUT_AUDIO_RATE,
             channels=1,
             dtype="int16",
-            device=self._device,
+            device=resolved,
             callback=callback,
         )
         self._stream.start()
@@ -250,9 +486,12 @@ class _AudioPlayer:
 
     def close(self) -> None:
         self._stop.set()
-        if hasattr(self, "_stream"):
-            self._stream.stop()
-            self._stream.close()
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            with suppress(Exception):
+                stream.stop()
+            with suppress(Exception):
+                stream.close()
 
 
 async def run_gemini_live(
@@ -266,13 +505,23 @@ async def run_gemini_live(
     audio_out: bool = True,
     initial_text: str | None = None,
     on_log: Callable[[str], None] = print,
+    connector: Callable[..., Any] | None = None,
+    takeover: Callable[[], AbstractContextManager[Any]] | None = None,
+    stdin: TextIO | None = None,
+    stdin_broker: StdinBroker | None = None,
+    token_stream: TextIO | None = None,
+    max_reconnects: int = 0,
+    reconnect_delay: float = 0.5,
 ) -> None:
     """Run an interactive Gemini Live video+audio session wired to localdive's Executor."""
     live_cfg = dict(config.get("live") or {})
     selected_model = (model or str(live_cfg.get("model") or DEFAULT_LIVE_MODEL)).strip()
-    selected_fps = float(fps if fps is not None else live_cfg.get("fps", 1.0))
+    raw_fps = fps if fps is not None else live_cfg.get("fps", 1.0)
+    selected_fps = max(0.1, min(1.0, float(1.0 if raw_fps is None else raw_fps)))
+    selected_base_url = str(live_cfg.get("base_url") or DEFAULT_BASE_URL)
     api_key = live_cfg.get("api_key")
     api_key_env = str(live_cfg.get("api_key_env") or "GEMINI_API_KEY")
+    all_secrets = configured_secrets(config)
 
     client = GeminiLiveClient(
         LiveConfig(
@@ -281,47 +530,74 @@ async def run_gemini_live(
             max_fps=selected_fps,
             system_instruction=LIVE_SYSTEM_PROMPT,
             tools=DESKTOP_TOOLS,
+            base_url=selected_base_url,
         ),
         api_key=api_key,
         api_key_env=api_key_env,
+        secrets=all_secrets,
+        connector=connector,
     )
     await client.connect()
-    on_log(
-        f"Gemini Live connected ({selected_model}, <= {selected_fps:g} fps). "
-        "Press Ctrl+C to stop (Esc twice stops any desktop action)."
-    )
 
+    def scrub(text: str) -> str:
+        return redact_text(client.redact(text), all_secrets)
+
+    out_stream = token_stream or sys.stdout
+    stream_state = {"speaker": ""}
     stop_event = asyncio.Event()
     force_frame = asyncio.Event()
     setup_ready = asyncio.Event()
     first_frame_sent = asyncio.Event()
     latest_frame: dict[str, bytes | None] = {"jpeg": None}
+    cancelled_calls: set[str] = set()
     player: _AudioPlayer | None = None
     mic_stream: Any = None
     loop = asyncio.get_running_loop()
-    stream_state = {"speaker": ""}
 
     def emit_line(message: str) -> None:
         if stream_state["speaker"]:
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+            out_stream.write("\n")
+            out_stream.flush()
             stream_state["speaker"] = ""
-        on_log(message)
+        on_log(scrub(message))
 
     def emit_token(speaker: str, text: str) -> None:
+        safe = scrub(text)
         if stream_state["speaker"] != speaker:
             if stream_state["speaker"]:
-                sys.stdout.write("\n")
-            sys.stdout.write(f"[{speaker}] ")
+                out_stream.write("\n")
+            out_stream.write(f"[{speaker}] ")
             stream_state["speaker"] = speaker
-        sys.stdout.write(text)
-        sys.stdout.flush()
+        out_stream.write(safe)
+        out_stream.flush()
 
     def flush_tokens() -> None:
         if stream_state["speaker"]:
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+            out_stream.write("\n")
+            out_stream.flush()
             stream_state["speaker"] = ""
+
+    if stdin_broker is not None:
+        stdin_broker.set_output(emit_line)
+
+    emit_line(
+        f"Gemini Live connected ({selected_model}, <= {selected_fps:g} fps). "
+        "Press Ctrl+C to stop (move the mouse to pause any desktop action)."
+    )
+
+    bus = getattr(executor, "bus", None)
+    unsubscribers: list[Callable[[], None]] = []
+    if bus is not None and hasattr(bus, "on"):
+
+        def _on_takeover(active: bool = False, **_: Any) -> None:
+            if active:
+                if player is not None:
+                    player.clear()
+                emit_line("[takeover] paused while you use the mouse.")
+            else:
+                emit_line("[takeover] resumed.")
+
+        unsubscribers.append(bus.on("takeover", _on_takeover))
 
     if audio_out:
         try:
@@ -333,20 +609,20 @@ async def run_gemini_live(
 
     if mic:
         try:
-            import sounddevice as sd
-
-            from localdive.voice.audio import resolve_input_device
+            sd = importlib.import_module("sounddevice")
+            from localdive.voice.audio import resolve_device
 
             raw_dev = (config.get("listen") or {}).get("input_device")
             try:
-                in_dev = resolve_input_device(raw_dev) if raw_dev is not None else None
+                in_dev = resolve_device(raw_dev, kind="input") if raw_dev is not None else None
             except Exception:  # noqa: BLE001
                 in_dev = None
             audio_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=32)
 
             def on_mic(indata: np.ndarray, _frames: int, _time: Any, _status: Any) -> None:
                 data = indata.copy().tobytes()
-                loop.call_soon_threadsafe(_put_drop_oldest, audio_queue, data)
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(_put_drop_oldest, audio_queue, data)
 
             mic_stream = sd.InputStream(
                 samplerate=INPUT_AUDIO_RATE,
@@ -402,68 +678,142 @@ async def run_gemini_live(
             await asyncio.wait_for(setup_ready.wait(), timeout=10.0)
         while not stop_event.is_set():
             chunk = await audio_queue.get()
-            await client.send_audio(chunk, sample_rate=INPUT_AUDIO_RATE)
+            try:
+                await client.send_audio(chunk, sample_rate=INPUT_AUDIO_RATE)
+            except ProviderError as exc:
+                if exc.kind != "unreachable" or max_reconnects <= 0:
+                    raise
+                emit_line(f"[audio] send warning while reconnecting: {exc}")
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(setup_ready.wait(), timeout=5.0)
+
+    input_stream = stdin if stdin is not None else sys.stdin
+    use_stdin = stdin is not None or (
+        input_stream is not None and getattr(input_stream, "isatty", lambda: False)()
+    )
 
     async def stream_stdin() -> None:
+        if input_stream is None:
+            return
         with suppress(TimeoutError):
             await asyncio.wait_for(first_frame_sent.wait(), timeout=10.0)
+        if stdin_broker is not None:
+            stdin_broker.activate()
         emit_line("Type a message and press Enter anytime (Ctrl+C to exit).")
-        while not stop_event.is_set():
-            line = await asyncio.to_thread(sys.stdin.readline)
-            if not line:
-                return
-            cleaned = line.strip()
-            if cleaned:
-                jpeg = await capture_fresh_jpeg()
-                await client.send_text(cleaned, image_jpeg=jpeg)
+        try:
+            while not stop_event.is_set():
+                line = await asyncio.to_thread(input_stream.readline)
+                if not line:
+                    return
+                if stdin_broker is not None and stdin_broker.deliver_line(line):
+                    continue
+                cleaned = line.strip()
+                if cleaned:
+                    jpeg = await capture_fresh_jpeg()
+                    await client.send_text(cleaned, image_jpeg=jpeg)
+        finally:
+            if stdin_broker is not None:
+                stdin_broker.deactivate()
 
     async def handle_events() -> None:
-        async for event in client.events():
-            if event.kind == "setup_complete":
-                setup_ready.set()
-                emit_line("[live] handshake complete, streaming screen.")
-                continue
-            await _handle_event(
-                event,
-                client,
-                executor,
-                player,
-                force_frame,
-                emit_line,
-                emit_token,
-                flush_tokens,
-            )
+        reconnects = 0
+        while not stop_event.is_set():
+            try:
+                async for event in client.events():
+                    if event.kind == "setup_complete":
+                        setup_ready.set()
+                        emit_line("[live] handshake complete, streaming screen.")
+                        continue
+                    await _handle_event(
+                        event,
+                        client,
+                        executor,
+                        player,
+                        force_frame,
+                        emit_line,
+                        emit_token,
+                        flush_tokens,
+                        takeover=takeover,
+                        cancelled_calls=cancelled_calls,
+                    )
+                return
+            except ProviderError as exc:
+                if (
+                    exc.kind != "unreachable"
+                    or stop_event.is_set()
+                    or reconnects >= max(0, max_reconnects)
+                ):
+                    raise
+                reconnects += 1
+                emit_line(
+                    f"[live] connection dropped ({exc}); reconnecting "
+                    f"({reconnects}/{max_reconnects})..."
+                )
+                setup_ready.clear()
+                if reconnect_delay > 0:
+                    await asyncio.sleep(reconnect_delay)
+                await client.reconnect()
+                force_frame.set()
 
-    tasks = [
-        asyncio.create_task(stream_video()),
-        asyncio.create_task(handle_events()),
-    ]
+    video_task = asyncio.create_task(stream_video())
+    events_task = asyncio.create_task(handle_events())
+    tasks: list[asyncio.Task[Any]] = [video_task, events_task]
+    stdin_task: asyncio.Task[Any] | None = None
     if mic_stream is not None:
         tasks.append(asyncio.create_task(stream_mic()))
-    if sys.stdin is not None and getattr(sys.stdin, "isatty", lambda: False)():
-        tasks.append(asyncio.create_task(stream_stdin()))
+    if use_stdin:
+        stdin_task = asyncio.create_task(stream_stdin())
+        tasks.append(stdin_task)
 
     if initial_text:
-        with suppress(TimeoutError):
-            await asyncio.wait_for(first_frame_sent.wait(), timeout=10.0)
-        jpeg = latest_frame["jpeg"] or await capture_fresh_jpeg()
-        await client.send_text(initial_text, image_jpeg=jpeg)
+        wait_frame = asyncio.create_task(first_frame_sent.wait())
+        await asyncio.wait(
+            {wait_frame, events_task},
+            timeout=10.0,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        wait_frame.cancel()
+        with suppress(asyncio.CancelledError):
+            await wait_frame
+        if not events_task.done():
+            jpeg = latest_frame["jpeg"] or await capture_fresh_jpeg()
+            await client.send_text(initial_text, image_jpeg=jpeg)
 
     try:
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for finished in done:
-            if not finished.cancelled() and finished.exception() is not None:
-                raise finished.exception()  # type: ignore[misc]
+        pending: set[asyncio.Task[Any]] = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            events_finished = False
+            for finished in done:
+                if not finished.cancelled() and finished.exception() is not None:
+                    raise finished.exception()  # type: ignore[misc]
+                if finished is events_task:
+                    events_finished = True
+            if events_finished:
+                break
     finally:
         stop_event.set()
+        if stdin_broker is not None:
+            stdin_broker.close()
+        for unsub in unsubscribers:
+            with suppress(Exception):
+                unsub()
         for task in tasks:
             task.cancel()
+        # Await non-stdin tasks cleanly; a blocking console readline thread cannot be interrupted.
+        awaitable = [task for task in tasks if task is not stdin_task or task.done()]
+        if awaitable:
+            await asyncio.gather(*awaitable, return_exceptions=True)
+        flush_tokens()
         if mic_stream is not None:
-            mic_stream.stop()
-            mic_stream.close()
+            with suppress(Exception):
+                mic_stream.stop()
+            with suppress(Exception):
+                mic_stream.close()
         if player is not None:
             player.close()
-        await client.close()
+        with suppress(Exception):
+            await client.close()
 
 
 def _put_drop_oldest(q: asyncio.Queue[bytes], item: bytes) -> None:
@@ -483,6 +833,9 @@ async def _handle_event(
     on_log: Callable[[str], None],
     on_token: Callable[[str, str], None] | None = None,
     on_flush: Callable[[], None] | None = None,
+    *,
+    takeover: Callable[[], AbstractContextManager[Any]] | None = None,
+    cancelled_calls: set[str] | None = None,
 ) -> None:
     if event.kind == "audio_out" and player is not None:
         player.play(event.audio)
@@ -506,9 +859,30 @@ async def _handle_event(
             on_log(f"[gemini] {event.text}")
     elif event.kind == "error":
         on_log(f"[error] {event.text}")
+    elif event.kind == "tool_cancel":
+        raw_ids = event.args.get("ids") or []
+        ids = [str(i) for i in raw_ids if str(i)]
+        if cancelled_calls is not None:
+            cancelled_calls.update(ids)
+        on_log(f"[tool] cancelled: {', '.join(ids)}")
     elif event.kind == "tool_call":
-        on_log(f"[tool] {event.name}({event.args})")
-        result = await asyncio.to_thread(dispatch_tool_call, executor, event.name, event.args)
-        on_log(f"[result] {result}")
+        if cancelled_calls is not None and event.call_id and event.call_id in cancelled_calls:
+            cancelled_calls.discard(event.call_id)
+            on_log(f"[tool] skipped cancelled call {event.call_id} ({event.name})")
+            return
+        on_log(f"[tool] {event.name}({_safe_tool_args(event.name, event.args)})")
+        result = await asyncio.to_thread(
+            dispatch_tool_call,
+            executor,
+            event.name,
+            event.args,
+            takeover=takeover,
+        )
+        on_log(f"[result] {_safe_tool_result_for_log(event.name, result)}")
+        if result.get("code") == "stopped" and player is not None:
+            player.clear()
         force_frame.set()
+        if cancelled_calls is not None and event.call_id and event.call_id in cancelled_calls:
+            cancelled_calls.discard(event.call_id)
+            return
         await client.send_tool_response(event.call_id, event.name, result)

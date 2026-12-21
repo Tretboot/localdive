@@ -20,6 +20,7 @@ TOP_LEVEL = {
     "setup",
     "doctor",
     "logs",
+    "live",
     "models",
     "config",
     "version",
