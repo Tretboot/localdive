@@ -278,6 +278,11 @@ def _safe_tool_result_for_log(name: str, result: dict[str, Any]) -> dict[str, An
     return dict(result)
 
 
+def _scrub_tool_result(result: dict[str, Any], scrub: Callable[[str], str]) -> dict[str, Any]:
+    """Redact any configured secrets from outbound toolResponse string fields."""
+    return {key: scrub(value) if isinstance(value, str) else value for key, value in result.items()}
+
+
 def dispatch_tool_call(
     executor: Executor,
     name: str,
@@ -544,6 +549,7 @@ async def run_gemini_live(
 
     out_stream = token_stream or sys.stdout
     stream_state = {"speaker": ""}
+    output_lock = threading.Lock()
     stop_event = asyncio.Event()
     force_frame = asyncio.Event()
     setup_ready = asyncio.Event()
@@ -555,27 +561,31 @@ async def run_gemini_live(
     loop = asyncio.get_running_loop()
 
     def emit_line(message: str) -> None:
-        if stream_state["speaker"]:
-            out_stream.write("\n")
-            out_stream.flush()
-            stream_state["speaker"] = ""
-        on_log(scrub(message))
+        safe = scrub(message)
+        with output_lock:
+            if stream_state["speaker"]:
+                out_stream.write("\n")
+                out_stream.flush()
+                stream_state["speaker"] = ""
+            on_log(safe)
 
     def emit_token(speaker: str, text: str) -> None:
         safe = scrub(text)
-        if stream_state["speaker"] != speaker:
-            if stream_state["speaker"]:
-                out_stream.write("\n")
-            out_stream.write(f"[{speaker}] ")
-            stream_state["speaker"] = speaker
-        out_stream.write(safe)
-        out_stream.flush()
+        with output_lock:
+            if stream_state["speaker"] != speaker:
+                if stream_state["speaker"]:
+                    out_stream.write("\n")
+                out_stream.write(f"[{speaker}] ")
+                stream_state["speaker"] = speaker
+            out_stream.write(safe)
+            out_stream.flush()
 
     def flush_tokens() -> None:
-        if stream_state["speaker"]:
-            out_stream.write("\n")
-            out_stream.flush()
-            stream_state["speaker"] = ""
+        with output_lock:
+            if stream_state["speaker"]:
+                out_stream.write("\n")
+                out_stream.flush()
+                stream_state["speaker"] = ""
 
     if stdin_broker is not None:
         stdin_broker.set_output(emit_line)
@@ -695,10 +705,6 @@ async def run_gemini_live(
     async def stream_stdin() -> None:
         if input_stream is None:
             return
-        with suppress(TimeoutError):
-            await asyncio.wait_for(first_frame_sent.wait(), timeout=10.0)
-        if stdin_broker is not None:
-            stdin_broker.activate()
         emit_line("Type a message and press Enter anytime (Ctrl+C to exit).")
         try:
             while not stop_event.is_set():
@@ -708,9 +714,30 @@ async def run_gemini_live(
                 if stdin_broker is not None and stdin_broker.deliver_line(line):
                     continue
                 cleaned = line.strip()
-                if cleaned:
-                    jpeg = await capture_fresh_jpeg()
+                if not cleaned:
+                    continue
+                if not first_frame_sent.is_set():
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(first_frame_sent.wait(), timeout=10.0)
+                jpeg = await capture_fresh_jpeg()
+                try:
                     await client.send_text(cleaned, image_jpeg=jpeg)
+                except ProviderError as exc:
+                    if exc.kind != "unreachable" or max_reconnects <= 0:
+                        raise
+                    emit_line(f"[chat] send warning while reconnecting: {exc}")
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(setup_ready.wait(), timeout=5.0)
+                    if not stop_event.is_set() and setup_ready.is_set():
+                        try:
+                            retry_jpeg = await capture_fresh_jpeg()
+                            await client.send_text(cleaned, image_jpeg=retry_jpeg)
+                        except ProviderError as retry_exc:
+                            if retry_exc.kind != "unreachable":
+                                raise
+                            emit_line(
+                                f"[chat] could not send message during reconnect: {retry_exc}"
+                            )
         finally:
             if stdin_broker is not None:
                 stdin_broker.deactivate()
@@ -735,6 +762,7 @@ async def run_gemini_live(
                         flush_tokens,
                         takeover=takeover,
                         cancelled_calls=cancelled_calls,
+                        scrub=scrub,
                     )
                 return
             except ProviderError as exc:
@@ -754,6 +782,9 @@ async def run_gemini_live(
                     await asyncio.sleep(reconnect_delay)
                 await client.reconnect()
                 force_frame.set()
+
+    if use_stdin and stdin_broker is not None:
+        stdin_broker.activate()
 
     video_task = asyncio.create_task(stream_video())
     events_task = asyncio.create_task(handle_events())
@@ -836,6 +867,7 @@ async def _handle_event(
     *,
     takeover: Callable[[], AbstractContextManager[Any]] | None = None,
     cancelled_calls: set[str] | None = None,
+    scrub: Callable[[str], str] | None = None,
 ) -> None:
     if event.kind == "audio_out" and player is not None:
         player.play(event.audio)
@@ -878,11 +910,13 @@ async def _handle_event(
             event.args,
             takeover=takeover,
         )
-        on_log(f"[result] {_safe_tool_result_for_log(event.name, result)}")
-        if result.get("code") == "stopped" and player is not None:
+        redactor = scrub if scrub is not None else client.redact
+        safe_result = _scrub_tool_result(result, redactor)
+        on_log(f"[result] {_safe_tool_result_for_log(event.name, safe_result)}")
+        if safe_result.get("code") == "stopped" and player is not None:
             player.clear()
         force_frame.set()
         if cancelled_calls is not None and event.call_id and event.call_id in cancelled_calls:
             cancelled_calls.discard(event.call_id)
             return
-        await client.send_tool_response(event.call_id, event.name, result)
+        await client.send_tool_response(event.call_id, event.name, safe_result)

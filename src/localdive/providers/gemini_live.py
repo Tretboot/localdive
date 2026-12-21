@@ -61,14 +61,18 @@ def build_ws_url(base_url: str = DEFAULT_BASE_URL) -> str:
     """
     raw = (base_url or DEFAULT_BASE_URL).strip() or DEFAULT_BASE_URL
     if "://" not in raw:
-        host_part = raw.split("/", 1)[0].split("@")[-1]
-        if host_part.startswith("["):
-            host = host_part.split("]", 1)[0].lstrip("[")
-        else:
-            host = host_part.split(":", 1)[0]
-        if not _is_loopback_host(host):
+        try:
+            probe_host = urlsplit(f"https://{raw}").hostname
+        except ValueError:
             raise ProviderError(
-                f"The address {raw} has no scheme and is not a local loopback host.",
+                "Gemini Live base_url is not a valid address.",
+                "invalid",
+                f"Use {DEFAULT_BASE_URL} or a valid wss:// endpoint.",
+            ) from None
+        if not _is_loopback_host(probe_host):
+            host_label = probe_host or "(empty)"
+            raise ProviderError(
+                f"The host {host_label} has no scheme and is not a local loopback host.",
                 "invalid",
                 "Write it with https:// or wss:// so the API key is not sent in the clear.",
             )
@@ -337,29 +341,33 @@ class GeminiLiveClient:
         return redact_text(text, self._secrets) if self._secrets else text
 
     async def connect(self) -> None:
-        url = build_ws_url(self.config.base_url)
-        connect_fn = self._connector
-        if connect_fn is None:
-            try:
-                ws_mod = importlib.import_module("websockets.asyncio.client")
-                connect_fn = ws_mod.connect
-            except ImportError as exc:
-                raise ProviderError(
-                    "Gemini Live requires the 'websockets' package.",
-                    "missing",
-                    "Install it with: pip install 'localdive[live]' or pip install websockets",
-                ) from exc
         headers = {"x-goog-api-key": self._api_key}
         try:
+            url = build_ws_url(self.config.base_url)
+            connect_fn = self._connector
+            if connect_fn is None:
+                try:
+                    ws_mod = importlib.import_module("websockets.asyncio.client")
+                    connect_fn = ws_mod.connect
+                except ImportError as exc:
+                    raise ProviderError(
+                        "Gemini Live requires the 'websockets' package.",
+                        "missing",
+                        "Install it with: pip install 'localdive[live]' or pip install websockets",
+                    ) from exc
             self._ws = await connect_fn(
                 url,
                 additional_headers=headers,
                 max_size=16 * 1024 * 1024,
             )
             await self._send_json(build_setup_message(self.config))
-        except ProviderError:
+        except ProviderError as err:
             with suppress(Exception):
                 await self.close()
+            scrubbed_msg = self.redact(str(err))
+            scrubbed_fix = self.redact(err.fix)
+            if scrubbed_msg != str(err) or scrubbed_fix != err.fix:
+                raise ProviderError(scrubbed_msg, err.kind, scrubbed_fix) from None
             raise
         except Exception as exc:
             with suppress(Exception):

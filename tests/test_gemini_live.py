@@ -1407,3 +1407,362 @@ def test_cli_live_wires_real_takeover_watcher_when_enabled(
     rt = api.Runtime(cfg, actuator=fake_actuator)  # type: ignore[arg-type]
     watcher = api._watch_takeover(rt, "do")
     assert isinstance(watcher, TakeoverWatcher)
+
+
+# ---------------------------------------------------------------------------
+# 9. Regression tests for verifier hardening findings
+# ---------------------------------------------------------------------------
+
+
+def test_schemeless_url_with_credentials_does_not_leak_in_build_ws_url_or_connect() -> None:
+    for raw in (
+        "user:secret-pass@proxy.example.com/v1beta?key=secret-query-key",
+        "proxy.example.com?key=secret-query-key",
+    ):
+        with pytest.raises(ProviderError) as exc_info:
+            build_ws_url(raw)
+        tb = traceback.format_exc()
+        assert exc_info.value.kind == "invalid"
+        assert "proxy.example.com" in str(exc_info.value)
+        for secret in ("secret-pass", "secret-query-key"):
+            assert secret not in str(exc_info.value)
+            assert secret not in exc_info.value.fix
+            assert secret not in tb
+
+    client = GeminiLiveClient(
+        LiveConfig(base_url="user:secret-pass@proxy.example.com/v1beta?key=secret-query-key"),
+        api_key="demo-live-key",
+    )
+    with pytest.raises(ProviderError) as conn_err:
+        asyncio.run(client.connect())
+    assert conn_err.value.kind == "invalid"
+    assert "secret-pass" not in str(conn_err.value)
+    assert "secret-query-key" not in str(conn_err.value)
+    assert "demo-live-key" not in str(conn_err.value)
+
+
+def test_outbound_tool_response_scrubs_configured_secrets() -> None:
+    eyes_secret = "demo-eyes-secret-777"
+    live_secret = "demo-live-secret-888"
+
+    class SecretLeakingExecutor:
+        def __init__(self) -> None:
+            self.stop = KillSwitch()
+            self.calls = 0
+
+        def run(self, _command: Command) -> StepResult:
+            self.calls += 1
+            if self.calls == 1:
+                return StepResult(
+                    False,
+                    summary=f"failed calling eyes with {eyes_secret}",
+                    error=f"backend rejected {eyes_secret}",
+                    reason=f"token {live_secret} invalid",
+                    code="model_error",
+                )
+            raise RuntimeError(f"unexpected crash carrying {eyes_secret} and {live_secret}")
+
+    ws = FakeWebSocket(
+        incoming=[
+            {"setupComplete": {}},
+            {
+                "toolCall": {
+                    "functionCalls": [
+                        {"id": "c-step", "name": "open_app", "args": {"name": "Steam"}},
+                        {"id": "c-exc", "name": "open_app", "args": {"name": "Notes"}},
+                    ]
+                }
+            },
+        ]
+    )
+    logs: list[str] = []
+
+    async def fake_connect(_url: str, **_kwargs: Any) -> FakeWebSocket:
+        return ws
+
+    cfg = profile_config("tiny")
+    cfg["eyes"] = {"api_key": eyes_secret}
+    cfg["live"] = {"api_key": live_secret}
+
+    asyncio.run(
+        run_gemini_live(
+            screen=SequenceScreen([(20, 20, 20)]),
+            executor=SecretLeakingExecutor(),  # type: ignore[arg-type]
+            config=cfg,
+            mic=False,
+            audio_out=False,
+            on_log=logs.append,
+            connector=fake_connect,
+            token_stream=io.StringIO(),
+        )
+    )
+
+    tool_resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
+    assert len(tool_resps) == 2
+    serialized = json.dumps(tool_resps)
+    assert eyes_secret not in serialized
+    assert live_secret not in serialized
+    assert "***" in tool_resps[0]["response"]["summary"]
+    assert "***" in tool_resps[0]["response"]["error"]
+    assert "***" in tool_resps[0]["response"]["reason"]
+    assert "***" in tool_resps[1]["response"]["error"]
+    assert all(eyes_secret not in line and live_secret not in line for line in logs)
+
+
+def test_multithreaded_console_output_is_synchronized() -> None:
+    from localdive.events import EventBus
+
+    ws = AsyncQueueWebSocket()
+    logs: list[str] = []
+    tokens = io.StringIO()
+
+    class BusExecutor(StubExecutor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.bus = EventBus()
+
+    executor = BusExecutor()
+
+    async def fake_connect(_url: str, **_kwargs: Any) -> AsyncQueueWebSocket:
+        return ws
+
+    async def driver() -> None:
+        ws.push({"setupComplete": {}})
+        await asyncio.sleep(0.02)
+        errors: list[Exception] = []
+
+        def spam_takeover() -> None:
+            try:
+                for i in range(40):
+                    executor.bus.emit("takeover", active=(i % 2 == 0))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        worker = threading.Thread(target=spam_takeover, daemon=True)
+        worker.start()
+        for i in range(40):
+            ws.push({"serverContent": {"outputTranscription": {"text": f"w{i} "}}})
+        ws.push({"serverContent": {"turnComplete": True}})
+        worker.join(timeout=2.0)
+        assert errors == []
+        await asyncio.sleep(0.05)
+        ws.push(None)
+
+    async def run() -> None:
+        cfg = profile_config("tiny")
+        cfg["live"] = {"api_key": "demo-sync-key"}
+        drive = asyncio.create_task(driver())
+        await run_gemini_live(
+            screen=SequenceScreen([(15, 15, 15)]),
+            executor=executor,  # type: ignore[arg-type]
+            config=cfg,
+            mic=False,
+            audio_out=False,
+            on_log=logs.append,
+            connector=fake_connect,
+            token_stream=tokens,
+        )
+        await drive
+
+    asyncio.run(run())
+    takeover_lines = [line for line in logs if line.startswith("[takeover]")]
+    assert len(takeover_lines) == 40
+    assert "w39 " in tokens.getvalue()
+
+
+def test_stream_stdin_survives_reconnect_window_and_retries() -> None:
+    ws1 = AsyncQueueWebSocket()
+    ws2 = AsyncQueueWebSocket()
+    sockets = [ws1, ws2]
+    logs: list[str] = []
+
+    class ReconnectPipe:
+        def __init__(self) -> None:
+            self._lines: list[str] = []
+            self._ready = threading.Event()
+
+        def push(self, line: str) -> None:
+            self._lines.append(line)
+            self._ready.set()
+
+        def readline(self) -> str:
+            self._ready.wait(timeout=3.0)
+            if not self._lines:
+                return ""
+            line = self._lines.pop(0)
+            if not self._lines:
+                self._ready.clear()
+            return line
+
+    pipe = ReconnectPipe()
+    orig_send = ws1.send
+    drop_chat = {"armed": False}
+
+    async def flaky_send(payload: str) -> None:
+        decoded = json.loads(payload)
+        if drop_chat["armed"] and "clientContent" in decoded:
+            drop_chat["armed"] = False
+            ws1.push(RuntimeError("socket reset during chat"))
+            raise RuntimeError("broken pipe during chat")
+        await orig_send(payload)
+
+    ws1.send = flaky_send  # type: ignore[method-assign]
+
+    async def fake_connect(_url: str, **_kwargs: Any) -> AsyncQueueWebSocket:
+        return sockets.pop(0)
+
+    async def driver() -> None:
+        ws1.push({"setupComplete": {}})
+        for _ in range(100):
+            if any("realtimeInput" in m and "video" in m["realtimeInput"] for m in ws1.sent):
+                break
+            await asyncio.sleep(0.01)
+        drop_chat["armed"] = True
+        pipe.push("Hello after reconnect\n")
+        # Wait until ws2 connects and receives setup, then complete its handshake.
+        for _ in range(100):
+            if ws2.sent:
+                break
+            await asyncio.sleep(0.01)
+        ws2.push({"setupComplete": {}})
+        for _ in range(100):
+            if any("clientContent" in m for m in ws2.sent):
+                break
+            await asyncio.sleep(0.01)
+        pipe.push("")
+        ws2.push(None)
+
+    async def run() -> None:
+        cfg = profile_config("tiny")
+        cfg["live"] = {"api_key": "demo-stdin-reconnect"}
+        drive = asyncio.create_task(driver())
+        await run_gemini_live(
+            screen=SequenceScreen([(10, 10, 10), (180, 180, 180)]),
+            executor=StubExecutor(),
+            config=cfg,
+            mic=False,
+            audio_out=False,
+            on_log=logs.append,
+            connector=fake_connect,
+            stdin=pipe,  # type: ignore[arg-type]
+            token_stream=io.StringIO(),
+            max_reconnects=1,
+            reconnect_delay=0.0,
+        )
+        await drive
+
+    asyncio.run(run())
+    retried = [m for m in ws2.sent if "clientContent" in m]
+    assert len(retried) == 1
+    assert retried[0]["clientContent"]["turns"][0]["parts"][1] == {"text": "Hello after reconnect"}
+    assert any("send warning while reconnecting" in line for line in logs)
+
+
+def test_initial_text_risky_tool_call_routes_through_active_stdin_broker_without_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sent_clicked = False
+    fallback_calls: list[str] = []
+
+    def on_send() -> None:
+        nonlocal sent_clicked
+        sent_clicked = True
+
+    def forbidden_fallback(prompt: str) -> bool:
+        fallback_calls.append(prompt)
+        raise AssertionError(f"fallback_ask must not be called when stdin is active: {prompt}")
+
+    mail = Pane(
+        1,
+        "Mail - Compose",
+        app="Mail",
+        controls=[Control("button", "Send", (200, 120, 80, 32), act=on_send)],
+    )
+    stop = KillSwitch()
+    broker = StdinBroker(fallback_ask=forbidden_fallback, stop=stop)
+    _, executor, _ = _make_desktop_executor(monkeypatch, tmp_path, mail, ask=broker.ask, stop=stop)
+    ws = AsyncQueueWebSocket()
+    logs: list[str] = []
+
+    class ImmediatePipe:
+        def __init__(self) -> None:
+            self._lines: list[str] = []
+            self._ev = threading.Event()
+
+        def push(self, line: str) -> None:
+            self._lines.append(line)
+            self._ev.set()
+
+        def readline(self) -> str:
+            self._ev.wait(timeout=3.0)
+            if not self._lines:
+                return ""
+            line = self._lines.pop(0)
+            if not self._lines:
+                self._ev.clear()
+            return line
+
+    pipe = ImmediatePipe()
+
+    async def fake_connect(_url: str, **_kwargs: Any) -> AsyncQueueWebSocket:
+        return ws
+
+    async def driver() -> None:
+        ws.push({"setupComplete": {}})
+        # Immediately respond to initial_text with a risky tool call before any stdin chat.
+        for _ in range(100):
+            if any("clientContent" in m for m in ws.sent):
+                break
+            await asyncio.sleep(0.01)
+        ws.push(
+            {
+                "toolCall": {
+                    "functionCalls": [
+                        {"id": "c-init-send", "name": "click_target", "args": {"target": "Send"}}
+                    ]
+                }
+            }
+        )
+        for _ in range(100):
+            if any("[confirm]" in line for line in logs):
+                break
+            await asyncio.sleep(0.01)
+        pipe.push("n\n")
+        for _ in range(100):
+            if any("toolResponse" in m for m in ws.sent):
+                break
+            await asyncio.sleep(0.01)
+        pipe.push("")
+        ws.push(None)
+
+    async def run() -> None:
+        cfg = profile_config("tiny")
+        cfg["live"] = {"api_key": "demo-init-broker"}
+        drive = asyncio.create_task(driver())
+        await run_gemini_live(
+            screen=SequenceScreen([(40, 40, 40)]),
+            executor=executor,
+            config=cfg,
+            mic=False,
+            audio_out=False,
+            initial_text="Click Send",
+            on_log=logs.append,
+            connector=fake_connect,
+            stdin=pipe,  # type: ignore[arg-type]
+            stdin_broker=broker,
+            token_stream=io.StringIO(),
+        )
+        await drive
+
+    asyncio.run(run())
+    assert fallback_calls == []
+    assert not sent_clicked
+    tool_resps = [m["toolResponse"]["functionResponses"][0] for m in ws.sent if "toolResponse" in m]
+    assert len(tool_resps) == 1
+    assert tool_resps[0]["id"] == "c-init-send"
+    assert tool_resps[0]["response"]["ok"] is False
+    assert tool_resps[0]["response"]["code"] == "declined"
+    # Only initial_text was sent as clientContent; "n" was consumed by StdinBroker.
+    client_turns = [m for m in ws.sent if "clientContent" in m]
+    assert len(client_turns) == 1
+    assert client_turns[0]["clientContent"]["turns"][0]["parts"][1] == {"text": "Click Send"}
