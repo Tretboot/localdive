@@ -1352,6 +1352,94 @@ def config_edit() -> None:
 
 
 @app.command()
+def live(
+    model: str | None = typer.Option(None, "--model", help="Gemini Live model ID override."),
+    fps: float | None = typer.Option(
+        None, "--fps", min=0.1, max=1.0, help="Screen stream rate (0.1 to 1.0 fps)."
+    ),
+    mic: bool = typer.Option(
+        True, "--mic/--no-mic", help="Stream microphone audio to Gemini Live."
+    ),
+    audio: bool = typer.Option(
+        True, "--audio/--no-audio", help="Play Gemini Live spoken audio responses."
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Plan actions without clicking/typing."),
+    yolo: bool = typer.Option(False, "--yolo", help="Do risky actions without asking."),
+    text: str | None = typer.Option(None, "--text", help="Optional initial text prompt to send."),
+) -> None:
+    """Start a real-time Gemini Live 1-FPS video + voice session wired to localdive's executor."""
+    import asyncio
+
+    from localdive.agent.executor import Executor
+    from localdive.safety.policy import SafetyPolicy
+    from localdive.session.gemini_live import StdinBroker, run_gemini_live
+
+    api = _attr("api")
+    provider_error: type[Exception] = _attr("ProviderError")
+    redact_text = _attr("redact_text")
+    config = _load_cli_config()
+    if dry_run:
+        config["dry_run"] = True
+    if yolo:
+        config["yolo"] = True
+    runtime = api.Runtime(config)
+    unbind_stop = runtime.stop.bind(runtime.bus)
+    stdin_broker = StdinBroker(fallback_ask=_ask_terminal, stop=runtime.stop)
+    executor = Executor(
+        runtime.screen,
+        runtime.get_elements(),
+        runtime.windows,
+        runtime.get_grounder(),
+        runtime.get_actuator,
+        ask=stdin_broker.ask,
+        stop=runtime.stop,
+        policy=SafetyPolicy(
+            yolo=bool(config.get("allow_risky") or config.get("yolo")),
+            dry_run=bool(config.get("dry_run")),
+        ),
+        bus=runtime.bus,
+        brain=runtime.get_optional_brain(),
+        log_path=api._log_path(runtime),
+    )
+    secrets = list(_attr("configured_secrets")(config))
+    live_cfg = config.get("live") or {}
+    env_key_name = str(live_cfg.get("api_key_env") or "GEMINI_API_KEY").strip()
+    env_key_val = os.environ.get(env_key_name, "").strip() if env_key_name else ""
+    if env_key_val and env_key_val not in secrets:
+        secrets.append(env_key_val)
+    raw_reconnects = live_cfg.get("max_reconnects")
+    max_reconnects = max(0, int(2 if raw_reconnects is None else raw_reconnects))
+    try:
+        asyncio.run(
+            run_gemini_live(
+                screen=runtime.screen,
+                executor=executor,
+                config=config,
+                model=model,
+                fps=fps,
+                mic=mic,
+                audio_out=audio,
+                initial_text=text,
+                on_log=typer.echo,
+                takeover=lambda: api._watch_takeover(runtime, "do"),
+                stdin_broker=stdin_broker,
+                max_reconnects=max_reconnects,
+            )
+        )
+    except KeyboardInterrupt:
+        return
+    except provider_error as error:
+        typer.echo(redact_text(_describe_error(error), secrets), err=True)
+        fix = getattr(error, "fix", "")
+        if fix:
+            typer.echo(f"  Fix: {redact_text(fix, secrets)}", err=True)
+        raise typer.Exit(1) from None
+    finally:
+        runtime.stop.stop()
+        unbind_stop()
+
+
+@app.command()
 def version() -> None:
     """Print the localdive version."""
     typer.echo(f"localdive {__version__}")
