@@ -149,6 +149,7 @@ def test_client_sends_setup_audio_throttled_video_and_parses_events() -> None:
 
         await client.send_audio(b"\x00\x01" * 16)
         await client.send_text("Hallo")
+        assert ws.sent[-1] == {"realtimeInput": {"text": "Hallo"}}
         await client.send_tool_response("c1", "open_app", {"ok": True})
 
         kinds: list[str] = []

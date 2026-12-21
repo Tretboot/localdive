@@ -294,16 +294,40 @@ async def run_gemini_live(
     stop_event = asyncio.Event()
     force_frame = asyncio.Event()
     setup_ready = asyncio.Event()
+    first_frame_sent = asyncio.Event()
     player: _AudioPlayer | None = None
     mic_stream: Any = None
     loop = asyncio.get_running_loop()
+    stream_state = {"speaker": ""}
+
+    def emit_line(message: str) -> None:
+        if stream_state["speaker"]:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            stream_state["speaker"] = ""
+        on_log(message)
+
+    def emit_token(speaker: str, text: str) -> None:
+        if stream_state["speaker"] != speaker:
+            if stream_state["speaker"]:
+                sys.stdout.write("\n")
+            sys.stdout.write(f"[{speaker}] ")
+            stream_state["speaker"] = speaker
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+    def flush_tokens() -> None:
+        if stream_state["speaker"]:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            stream_state["speaker"] = ""
 
     if audio_out:
         try:
             player = _AudioPlayer(device=(config.get("reply") or {}).get("output_device"))
             player.start()
         except Exception as exc:  # noqa: BLE001
-            on_log(f"Audio output unavailable ({exc}); continuing with transcripts.")
+            emit_line(f"Audio output unavailable ({exc}); continuing with transcripts.")
             player = None
 
     if mic:
@@ -333,7 +357,7 @@ async def run_gemini_live(
             )
             mic_stream.start()
         except Exception as exc:  # noqa: BLE001
-            on_log(f"Microphone unavailable ({exc}); type a message below or use --text.")
+            emit_line(f"Microphone unavailable ({exc}); type a message below or use --text.")
             mic_stream = None
 
     async def stream_video() -> None:
@@ -351,8 +375,9 @@ async def run_gemini_live(
                     if sent:
                         prev_thumb = thumb
                         force_frame.clear()
+                        first_frame_sent.set()
             except Exception as exc:  # noqa: BLE001
-                on_log(f"[video] capture warning: {exc}")
+                emit_line(f"[video] capture warning: {exc}")
             with suppress(TimeoutError):
                 await asyncio.wait_for(force_frame.wait(), timeout=interval)
 
@@ -367,8 +392,8 @@ async def run_gemini_live(
 
     async def stream_stdin() -> None:
         with suppress(TimeoutError):
-            await asyncio.wait_for(setup_ready.wait(), timeout=10.0)
-        on_log("Type a message and press Enter anytime (Ctrl+C to exit).")
+            await asyncio.wait_for(first_frame_sent.wait(), timeout=10.0)
+        emit_line("Type a message and press Enter anytime (Ctrl+C to exit).")
         while not stop_event.is_set():
             line = await asyncio.to_thread(sys.stdin.readline)
             if not line:
@@ -376,16 +401,25 @@ async def run_gemini_live(
             cleaned = line.strip()
             if cleaned:
                 force_frame.set()
-                await asyncio.sleep(0.15)
+                await asyncio.sleep(0.25)
                 await client.send_text(cleaned)
 
     async def handle_events() -> None:
         async for event in client.events():
             if event.kind == "setup_complete":
                 setup_ready.set()
-                on_log("[live] handshake complete, streaming screen.")
+                emit_line("[live] handshake complete, streaming screen.")
                 continue
-            await _handle_event(event, client, executor, player, force_frame, on_log)
+            await _handle_event(
+                event,
+                client,
+                executor,
+                player,
+                force_frame,
+                emit_line,
+                emit_token,
+                flush_tokens,
+            )
 
     tasks = [
         asyncio.create_task(stream_video()),
@@ -398,8 +432,7 @@ async def run_gemini_live(
 
     if initial_text:
         with suppress(TimeoutError):
-            await asyncio.wait_for(setup_ready.wait(), timeout=10.0)
-        force_frame.set()
+            await asyncio.wait_for(first_frame_sent.wait(), timeout=10.0)
         await asyncio.sleep(0.25)
         await client.send_text(initial_text)
 
@@ -435,15 +468,29 @@ async def _handle_event(
     player: _AudioPlayer | None,
     force_frame: asyncio.Event,
     on_log: Callable[[str], None],
+    on_token: Callable[[str, str], None] | None = None,
+    on_flush: Callable[[], None] | None = None,
 ) -> None:
     if event.kind == "audio_out" and player is not None:
         player.play(event.audio)
-    elif event.kind == "interrupted" and player is not None:
-        player.clear()
+    elif event.kind == "interrupted":
+        if player is not None:
+            player.clear()
+        if on_flush is not None:
+            on_flush()
+    elif event.kind == "turn_complete":
+        if on_flush is not None:
+            on_flush()
     elif event.kind == "transcript_in":
-        on_log(f"[you] {event.text}")
+        if on_token is not None:
+            on_token("you", event.text)
+        else:
+            on_log(f"[you] {event.text}")
     elif event.kind in {"transcript_out", "text_out"}:
-        on_log(f"[gemini] {event.text}")
+        if on_token is not None:
+            on_token("gemini", event.text)
+        else:
+            on_log(f"[gemini] {event.text}")
     elif event.kind == "error":
         on_log(f"[error] {event.text}")
     elif event.kind == "tool_call":

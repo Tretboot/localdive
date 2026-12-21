@@ -287,14 +287,8 @@ class GeminiLiveClient:
         return True
 
     async def send_text(self, text: str) -> None:
-        await self._send_json(
-            {
-                "clientContent": {
-                    "turns": [{"role": "user", "parts": [{"text": text}]}],
-                    "turnComplete": True,
-                }
-            }
-        )
+        # Use realtimeInput.text so the turn sees frames streamed via realtimeInput.video.
+        await self._send_json({"realtimeInput": {"text": text}})
 
     async def send_tool_response(self, call_id: str, name: str, result: dict[str, Any]) -> None:
         await self._send_json(
