@@ -803,12 +803,9 @@ class ModelSettingsDialog(QDialog):
 
             models_layout.addWidget(role_widget)
 
-            model.currentTextChanged.connect(
-                lambda _text, selected=role: self._on_model_text_changed(selected)
-            )
-            model.currentIndexChanged.connect(
-                lambda index, selected=role: self._guard_header_selection(selected, index)
-            )
+            model.setProperty("model_role", role)
+            model.currentTextChanged.connect(self._on_sender_model_text_changed)
+            model.currentIndexChanged.connect(self._on_sender_model_index_changed)
             if role == "eyes":
                 model.currentTextChanged.connect(self._match_eyes_adapter)
 
@@ -1169,6 +1166,23 @@ class ModelSettingsDialog(QDialog):
             if fallback < 0 and item_model.removesuffix(":latest") == stripped:
                 fallback = idx
         return fallback
+
+    def _sender_role(self) -> str | None:
+        sender = self.sender()
+        if sender is None:
+            return None
+        role = sender.property("model_role")
+        return role if isinstance(role, str) else None
+
+    def _on_sender_model_text_changed(self, _text: str) -> None:
+        role = self._sender_role()
+        if role is not None:
+            self._on_model_text_changed(role)
+
+    def _on_sender_model_index_changed(self, index: int) -> None:
+        role = self._sender_role()
+        if role is not None:
+            self._guard_header_selection(role, index)
 
     def _guard_header_selection(self, role: str, index: int) -> None:
         if self._populating or index < 0:

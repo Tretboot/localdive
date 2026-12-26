@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import gc
 import threading
 import time
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
 from PySide6.QtGui import QFont, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -31,6 +33,7 @@ from localdive.overlay.audio_settings import (
     vad_rms_gate,
 )
 from localdive.overlay.model_settings import ModelSettingsDialog
+from localdive.overlay.settings_controls import ContentHeightFrame
 from localdive.providers.detect import RuntimeInfo
 
 
@@ -521,8 +524,11 @@ def test_settings_tabs_fit_wrapped_content_with_application_fonts(qapp) -> None:
                     assert content is not None
                     _assert_layout_is_whole(content)
                 dialog.close()
+                dialog.deleteLater()
+                qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     finally:
         qapp.setFont(original_font)
+        qapp.processEvents()
 
 
 @pytest.mark.parametrize("locale", strings.SUPPORTED_LOCALES)
@@ -819,3 +825,100 @@ def test_audio_panel_localizes_rtl_and_helper_math(qapp) -> None:
     assert rms_to_percent(0.2) == 100
     assert vad_rms_gate(0.1) < vad_rms_gate(0.5) < vad_rms_gate(0.9)
     panel.close()
+
+
+def test_content_height_frames_settle_without_idle_layout_requests(qapp) -> None:
+    dialog = ModelSettingsDialog(
+        "en",
+        config=config.profile_config("balanced"),
+        runtimes=[
+            RuntimeInfo(
+                "ollama",
+                "http://127.0.0.1:11434/v1",
+                ["qwen3.5:4b", "mertkayacs/deixis-4b:q4_k_m"],
+            )
+        ],
+    )
+    dialog.show()
+    for index in (0, 1, 0):
+        dialog.tabs.setCurrentIndex(index)
+        qapp.processEvents()
+    QTest.qWait(20)
+
+    class _LayoutRequestSpy(QObject):
+        def __init__(self) -> None:
+            super().__init__()
+            self.count = 0
+
+        def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+            if event.type() == QEvent.Type.LayoutRequest:
+                self.count += 1
+            return False
+
+    spy = _LayoutRequestSpy()
+    frames = dialog.findChildren(ContentHeightFrame)
+    assert frames
+    for frame in frames:
+        frame.installEventFilter(spy)
+
+    try:
+        QTest.qWait(60)
+        assert spy.count == 0
+
+        # Toggling a dynamic warning still resizes its card and settles back to idle.
+        brain_role = dialog.warnings["brain"].parentWidget()
+        assert brain_role is not None
+        collapsed_height = brain_role.height()
+        dialog.models["brain"].setCurrentText("uninstalled-model:9b")
+        qapp.processEvents()
+        QTest.qWait(20)
+        assert brain_role.height() > collapsed_height
+        assert (
+            abs(brain_role.height() - brain_role.layout().totalHeightForWidth(brain_role.width()))
+            <= 2
+        )
+
+        dialog.models["brain"].setCurrentText("qwen3.5:4b")
+        qapp.processEvents()
+        QTest.qWait(20)
+        assert brain_role.height() == collapsed_height
+
+        spy.count = 0
+        QTest.qWait(60)
+        assert spy.count == 0
+    finally:
+        for frame in frames:
+            frame.removeEventFilter(spy)
+        dialog.close()
+        dialog.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.processEvents()
+
+
+def test_model_settings_dialog_is_garbage_collected_after_close(qapp) -> None:
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def _open_and_close() -> weakref.ReferenceType[ModelSettingsDialog]:
+        dialog = ModelSettingsDialog(
+            "en",
+            config=config.profile_config("balanced"),
+            runtimes=[
+                RuntimeInfo(
+                    "ollama",
+                    "http://127.0.0.1:11434/v1",
+                    ["qwen3.5:4b", "mertkayacs/deixis-4b:q4_k_m"],
+                )
+            ],
+        )
+        ref = weakref.ref(dialog)
+        dialog.show()
+        qapp.processEvents()
+        dialog.close()
+        return ref
+
+    ref = _open_and_close()
+    gc.collect()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
+    assert ref() is None
+    assert not any(isinstance(widget, ModelSettingsDialog) for widget in qapp.topLevelWidgets())

@@ -22,10 +22,9 @@ _QT_WIDGET_SIZE_MAX = (1 << 24) - 1
 class ContentHeightFrame(QFrame):
     """Frame whose height follows its layout's wrapped content at the current width."""
 
-    _HEIGHT_EVENTS = {
+    _INVALIDATE_EVENTS = {
         QEvent.Type.FontChange,
         QEvent.Type.LanguageChange,
-        QEvent.Type.LayoutRequest,
         QEvent.Type.StyleChange,
     }
 
@@ -35,25 +34,29 @@ class ContentHeightFrame(QFrame):
 
     def event(self, event: QEvent) -> bool:
         handled = super().event(event)
-        if event.type() in self._HEIGHT_EVENTS:
-            self._fit_height_to_width()
+        event_type = event.type()
+        if event_type == QEvent.Type.LayoutRequest:
+            self._fit_height_to_width(invalidate=False)
+        elif event_type in self._INVALIDATE_EVENTS:
+            self._fit_height_to_width(invalidate=True)
         return handled
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
-            self._fit_height_to_width()
+            self._fit_height_to_width(invalidate=True)
 
-    def _fit_height_to_width(self) -> None:
+    def _fit_height_to_width(self, *, invalidate: bool = True) -> None:
         layout = self.layout()
-        if self._fitting_height or layout is None:
+        if self._fitting_height or layout is None or self.width() <= 0:
             return
         self._fitting_height = True
         try:
-            layout.invalidate()
-            layout.activate()
+            if invalidate:
+                layout.invalidate()
+                layout.activate()
             height = layout.totalHeightForWidth(self.width())
-            if height >= 0 and height != self.height():
+            if height >= 0 and (self.minimumHeight() != height or self.maximumHeight() != height):
                 self.setFixedHeight(height)
         finally:
             self._fitting_height = False
@@ -77,6 +80,8 @@ class ContentHeightLabel(QLabel):
             self._fit_height_to_width()
 
     def _fit_height_to_width(self) -> None:
+        if self.width() <= 0:
+            return
         self.setMinimumHeight(0)
         self.setMaximumHeight(_QT_WIDGET_SIZE_MAX)
         height = super().heightForWidth(self.width())
@@ -149,6 +154,7 @@ class ChevronComboBox(QComboBox):
         cy = self.height() / 2.0
         painter.drawLine(QPointF(cx - 3.5, cy - 1.5), QPointF(cx, cy + 2.0))
         painter.drawLine(QPointF(cx, cy + 2.0), QPointF(cx + 3.5, cy - 1.5))
+        painter.end()
 
 
 class PaletteCheckBox(QCheckBox):
@@ -225,3 +231,4 @@ class PaletteCheckBox(QCheckBox):
                 QPointF(left + 4.2, top + 7.2),
                 QPointF(left + 8.2, top + 2.8),
             )
+        painter.end()
